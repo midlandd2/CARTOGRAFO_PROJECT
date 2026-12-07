@@ -17,6 +17,7 @@ pub const MAX_ASSET_BYTES: usize = 8 * 1024 * 1024;
 pub enum ChunkKind {
     Mask,
     Paint,
+    Water,
 }
 
 impl ChunkKind {
@@ -24,13 +25,15 @@ impl ChunkKind {
         match s {
             "mask" => Ok(Self::Mask),
             "paint" => Ok(Self::Paint),
-            _ => Err("Tipo de chunk deve ser 'mask' ou 'paint'.".into()),
+            "water" => Ok(Self::Water),
+            _ => Err("Tipo de chunk deve ser 'mask', 'paint' ou 'water'.".into()),
         }
     }
     pub fn ext(self) -> &'static str {
         match self {
             Self::Mask => "mask.png",
             Self::Paint => "paint.png",
+            Self::Water => "water.png",
         }
     }
 }
@@ -45,6 +48,8 @@ pub struct ChunkInfo {
     pub mask_hash: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paint_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub water_hash: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -236,6 +241,8 @@ impl DataStore {
                     (s, ChunkKind::Mask)
                 } else if let Some(s) = fname.strip_suffix(".paint.png") {
                     (s, ChunkKind::Paint)
+                } else if let Some(s) = fname.strip_suffix(".water.png") {
+                    (s, ChunkKind::Water)
                 } else {
                     continue;
                 };
@@ -249,10 +256,12 @@ impl DataStore {
                     cy,
                     mask_hash: None,
                     paint_hash: None,
+                    water_hash: None,
                 });
                 match kind {
                     ChunkKind::Mask => info.mask_hash = Some(hash),
                     ChunkKind::Paint => info.paint_hash = Some(hash),
+                    ChunkKind::Water => info.water_hash = Some(hash),
                 }
             }
         }
@@ -593,10 +602,12 @@ mod tests {
 
         let good_png = encode_solid_png(512, 512, [255, 0, 0, 255]);
         store.save_chunk("map1", "terrain", 0, 0, ChunkKind::Mask, &good_png).unwrap();
+        store.save_chunk("map1", "terrain", 0, 0, ChunkKind::Water, &good_png).unwrap();
         assert!(store.save_chunk("map1", "terrain", 0, 0, ChunkKind::Mask, b"lixo").is_err());
         let oversized = encode_solid_png(513, 512, [0, 0, 0, 255]);
         assert!(store.save_chunk("map1", "terrain", 0, 0, ChunkKind::Mask, &oversized).is_err());
         assert_eq!(store.read_chunk("map1", "terrain", 0, 0, ChunkKind::Mask).unwrap(), good_png);
+        assert_eq!(store.read_chunk("map1", "terrain", 0, 0, ChunkKind::Water).unwrap(), good_png);
 
         let r1 = store.save_checkpoint("map1", "Mestre").unwrap();
         store.update_document_name("map1", "Eldara Alterada").unwrap();

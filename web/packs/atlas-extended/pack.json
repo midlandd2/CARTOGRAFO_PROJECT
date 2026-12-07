@@ -1,0 +1,401 @@
+{
+  "id": "atlas-extended",
+  "name": "Atlas Estendido (Cartógrafo)",
+  "version": "1.0.0",
+  "author": "Cartógrafo",
+  "license": "builtin",
+  "genre": "fantasy",
+  "kind": "atlas",
+  "assets": [
+    {
+      "id": "crag-peak",
+      "name": "Pico Escarpado",
+      "category": "natureza",
+      "tags": [
+        "montanha",
+        "pico",
+        "rocha"
+      ],
+      "file": "crag-peak.svg",
+      "tintable": true,
+      "defaultSize": 104
+    },
+    {
+      "id": "volcano-smoke",
+      "name": "Vulcão Ativo",
+      "category": "natureza",
+      "tags": [
+        "vulcao",
+        "lava",
+        "fogo"
+      ],
+      "file": "volcano-smoke.svg",
+      "tintable": true,
+      "defaultSize": 108
+    },
+    {
+      "id": "waterfall",
+      "name": "Cachoeira",
+      "category": "natureza",
+      "tags": [
+        "agua",
+        "cachoeira",
+        "penhasco"
+      ],
+      "file": "waterfall.svg",
+      "tintable": true,
+      "defaultSize": 96
+    },
+    {
+      "id": "cavern",
+      "name": "Caverna",
+      "category": "natureza",
+      "tags": [
+        "caverna",
+        "gruta",
+        "masmorra"
+      ],
+      "file": "cavern.svg",
+      "tintable": true,
+      "defaultSize": 92
+    },
+    {
+      "id": "world-tree",
+      "name": "Árvore Ancestral",
+      "category": "natureza",
+      "tags": [
+        "arvore",
+        "elfos",
+        "magia"
+      ],
+      "file": "world-tree.svg",
+      "tintable": true,
+      "defaultSize": 112
+    },
+    {
+      "id": "swamp-trees",
+      "name": "Bosque Pantanoso",
+      "category": "natureza",
+      "tags": [
+        "pantano",
+        "arvores",
+        "nevoa"
+      ],
+      "file": "swamp-trees.svg",
+      "tintable": true,
+      "defaultSize": 94
+    },
+    {
+      "id": "palm-grove",
+      "name": "Palmeiral",
+      "category": "natureza",
+      "tags": [
+        "palmeira",
+        "praia",
+        "oasis"
+      ],
+      "file": "palm-grove.svg",
+      "tintable": true,
+      "defaultSize": 88
+    },
+    {
+      "id": "cactus-cluster",
+      "name": "Cactos do Deserto",
+      "category": "natureza",
+      "tags": [
+        "deserto",
+        "cacto",
+        "arido"
+      ],
+      "file": "cactus-cluster.svg",
+      "tintable": true,
+      "defaultSize": 78
+    },
+    {
+      "id": "iceberg",
+      "name": "Iceberg",
+      "category": "natureza",
+      "tags": [
+        "gelo",
+        "mar",
+        "artico"
+      ],
+      "file": "iceberg.svg",
+      "tintable": true,
+      "defaultSize": 92
+    },
+    {
+      "id": "sea-rocks",
+      "name": "Recifes e Rochedos",
+      "category": "natureza",
+      "tags": [
+        "recife",
+        "rocha",
+        "mar"
+      ],
+      "file": "sea-rocks.svg",
+      "tintable": true,
+      "defaultSize": 84
+    },
+    {
+      "id": "crater",
+      "name": "Cratera de Impacto",
+      "category": "natureza",
+      "tags": [
+        "cratera",
+        "meteoro",
+        "ruina"
+      ],
+      "file": "crater.svg",
+      "tintable": true,
+      "defaultSize": 96
+    },
+    {
+      "id": "imperial-capital",
+      "name": "Capital Imperial",
+      "category": "lugares",
+      "tags": [
+        "capital",
+        "cidade",
+        "imperio"
+      ],
+      "file": "imperial-capital.svg",
+      "tintable": true,
+      "defaultSize": 118
+    },
+    {
+      "id": "lighthouse",
+      "name": "Farol Costeiro",
+      "category": "lugares",
+      "tags": [
+        "farol",
+        "costa",
+        "porto"
+      ],
+      "file": "lighthouse.svg",
+      "tintable": true,
+      "defaultSize": 90
+    },
+    {
+      "id": "stone-bridge",
+      "name": "Ponte de Pedra",
+      "category": "lugares",
+      "tags": [
+        "ponte",
+        "rio",
+        "estrada"
+      ],
+      "file": "stone-bridge.svg",
+      "tintable": true,
+      "defaultSize": 96
+    },
+    {
+      "id": "docks",
+      "name": "Docas e Cais",
+      "category": "lugares",
+      "tags": [
+        "docas",
+        "porto",
+        "navio"
+      ],
+      "file": "docks.svg",
+      "tintable": true,
+      "defaultSize": 92
+    },
+    {
+      "id": "windmill",
+      "name": "Moinho de Vento",
+      "category": "lugares",
+      "tags": [
+        "moinho",
+        "vila",
+        "campo"
+      ],
+      "file": "windmill.svg",
+      "tintable": true,
+      "defaultSize": 84
+    },
+    {
+      "id": "wizard-tower",
+      "name": "Torre Arcana",
+      "category": "lugares",
+      "tags": [
+        "mago",
+        "torre",
+        "arcano"
+      ],
+      "file": "wizard-tower.svg",
+      "tintable": true,
+      "defaultSize": 94
+    },
+    {
+      "id": "camp",
+      "name": "Acampamento",
+      "category": "lugares",
+      "tags": [
+        "tenda",
+        "exercito",
+        "acampamento"
+      ],
+      "file": "camp.svg",
+      "tintable": true,
+      "defaultSize": 82
+    },
+    {
+      "id": "runic-monolith",
+      "name": "Monólito Rúnico",
+      "category": "lugares",
+      "tags": [
+        "runas",
+        "obelisco",
+        "magia"
+      ],
+      "file": "runic-monolith.svg",
+      "tintable": true,
+      "defaultSize": 84
+    },
+    {
+      "id": "arcane-portal",
+      "name": "Portal Planar",
+      "category": "lugares",
+      "tags": [
+        "portal",
+        "fenda",
+        "magia"
+      ],
+      "file": "arcane-portal.svg",
+      "tintable": true,
+      "defaultSize": 88
+    },
+    {
+      "id": "mine",
+      "name": "Mina / Escavação",
+      "category": "lugares",
+      "tags": [
+        "mina",
+        "anao",
+        "ouro"
+      ],
+      "file": "mine.svg",
+      "tintable": true,
+      "defaultSize": 84
+    },
+    {
+      "id": "farmland-mill",
+      "name": "Campos e Fazenda",
+      "category": "lugares",
+      "tags": [
+        "fazenda",
+        "trigo",
+        "campo"
+      ],
+      "file": "farmland-mill.svg",
+      "tintable": true,
+      "defaultSize": 96
+    },
+    {
+      "id": "sunken-ruin",
+      "name": "Ruínas Submersas",
+      "category": "lugares",
+      "tags": [
+        "ruina",
+        "mar",
+        "antigo"
+      ],
+      "file": "sunken-ruin.svg",
+      "tintable": true,
+      "defaultSize": 92
+    },
+    {
+      "id": "dragon-lair",
+      "name": "Covil do Dragão",
+      "category": "lugares",
+      "tags": [
+        "dragao",
+        "covil",
+        "perigo"
+      ],
+      "file": "dragon-lair.svg",
+      "tintable": true,
+      "defaultSize": 102
+    },
+    {
+      "id": "sailing-ship",
+      "name": "Galeão",
+      "category": "nautico",
+      "tags": [
+        "navio",
+        "galeao",
+        "mar"
+      ],
+      "file": "sailing-ship.svg",
+      "tintable": true,
+      "defaultSize": 88
+    },
+    {
+      "id": "sea-serpent",
+      "name": "Serpente Marinha",
+      "category": "nautico",
+      "tags": [
+        "monstro",
+        "serpente",
+        "mar"
+      ],
+      "file": "sea-serpent.svg",
+      "tintable": true,
+      "defaultSize": 102
+    },
+    {
+      "id": "kraken",
+      "name": "Kraken",
+      "category": "nautico",
+      "tags": [
+        "kraken",
+        "polvo",
+        "monstro"
+      ],
+      "file": "kraken.svg",
+      "tintable": true,
+      "defaultSize": 104
+    },
+    {
+      "id": "anchor-wreck",
+      "name": "Âncora / Naufrágio",
+      "category": "nautico",
+      "tags": [
+        "ancora",
+        "mar",
+        "naufragio"
+      ],
+      "file": "anchor-wreck.svg",
+      "tintable": true,
+      "defaultSize": 72
+    },
+    {
+      "id": "danger-skull",
+      "name": "Zona Amaldiçoada",
+      "category": "nautico",
+      "tags": [
+        "caveira",
+        "perigo",
+        "morte"
+      ],
+      "file": "danger-skull.svg",
+      "tintable": true,
+      "defaultSize": 68
+    },
+    {
+      "id": "heraldic-banner",
+      "name": "Estandarte / Brasão",
+      "category": "nautico",
+      "tags": [
+        "brasao",
+        "reino",
+        "bandeira"
+      ],
+      "file": "heraldic-banner.svg",
+      "tintable": true,
+      "defaultSize": 76
+    }
+  ]
+}

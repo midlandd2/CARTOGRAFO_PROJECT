@@ -150,6 +150,8 @@ pub struct ScaleBarConfig {
 pub struct FrameConfig {
     pub style: String,
     pub show_title: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitle: Option<String>,
     pub compass: CompassConfig,
     pub scale_bar: ScaleBarConfig,
 }
@@ -160,7 +162,14 @@ pub struct AtmosphereConfig {
     pub weather: Value,
     pub vision: Value,
     pub omni_view: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<Value>,
 }
+
+fn default_inner_bevel() -> f64 { 0.45 }
+fn default_shore_glow() -> f64 { 0.55 }
+fn default_land_tex() -> String { "parchment".into() }
+fn default_ocean_tex() -> String { "ocean_classic".into() }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -171,6 +180,18 @@ pub struct TerrainLayerConfig {
     pub coast_width: f64,
     pub coast_color: String,
     pub ripple_count: u8,
+    #[serde(default = "default_inner_bevel")]
+    pub inner_bevel: f64,
+    #[serde(default = "default_shore_glow")]
+    pub shore_glow: f64,
+    #[serde(default)]
+    pub hatch_strength: f64,
+    #[serde(default)]
+    pub rhumb_lines: bool,
+    #[serde(default = "default_land_tex")]
+    pub land_base_texture: String,
+    #[serde(default = "default_ocean_tex")]
+    pub ocean_texture: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -190,6 +211,8 @@ pub struct Layer {
     pub locked: bool,
     pub opacity: f64,
     pub blend_mode: String,
+    #[serde(default)]
+    pub y_sort: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terrain_config: Option<TerrainLayerConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -206,12 +229,19 @@ impl Layer {
             locked: false,
             opacity: 1.0,
             blend_mode: "source-over".into(),
+            y_sort: false,
             terrain_config: Some(TerrainLayerConfig {
                 checkpoint_rev: 0,
-                coast_style: "soft".into(),
-                coast_width: 20.0,
-                coast_color: "#625239".into(),
-                ripple_count: 2,
+                coast_style: "watercolor".into(),
+                coast_width: 2.6,
+                coast_color: "#433422".into(),
+                ripple_count: 3,
+                inner_bevel: 0.45,
+                shore_glow: 0.6,
+                hatch_strength: 0.15,
+                rhumb_lines: false,
+                land_base_texture: "parchment".into(),
+                ocean_texture: "ocean_classic".into(),
             }),
             ambient_light: None,
         }
@@ -226,6 +256,7 @@ impl Layer {
             locked: false,
             opacity: 1.0,
             blend_mode: "source-over".into(),
+            y_sort: false,
             terrain_config: None,
             ambient_light: None,
         }
@@ -240,6 +271,7 @@ impl Layer {
             locked: false,
             opacity: 1.0,
             blend_mode: "source-over".into(),
+            y_sort: false,
             terrain_config: None,
             ambient_light: None,
         }
@@ -254,6 +286,7 @@ impl Layer {
             locked: false,
             opacity: 1.0,
             blend_mode: "source-over".into(),
+            y_sort: false,
             terrain_config: None,
             ambient_light: Some(AmbientLightConfig {
                 color: "#0b0e1e".into(),
@@ -796,8 +829,9 @@ pub fn create_blank(id: String, name: String, mode: MapMode, width: u32, height:
                 scale_label: Some("50 km".into()),
             },
             FrameConfig {
-                style: "parchment".into(),
+                style: "ornate".into(),
                 show_title: true,
+                subtitle: None,
                 compass: CompassConfig {
                     visible: true,
                     style: "classic".into(),
@@ -806,14 +840,18 @@ pub fn create_blank(id: String, name: String, mode: MapMode, width: u32, height:
                     size: 72.0,
                 },
                 scale_bar: ScaleBarConfig {
-                    visible: false,
+                    visible: true,
                     x: 90.0,
                     y: (h as f64) - 65.0,
                 },
             },
             vec![
                 Layer::terrain("terrain", "Terreno"),
-                Layer::objects("main", "Elementos"),
+                {
+                    let mut l = Layer::objects("main", "Elementos");
+                    l.y_sort = true;
+                    l
+                },
             ],
         ),
         MapMode::Battlemap => (
@@ -836,6 +874,7 @@ pub fn create_blank(id: String, name: String, mode: MapMode, width: u32, height:
             FrameConfig {
                 style: "none".into(),
                 show_title: false,
+                subtitle: None,
                 compass: CompassConfig {
                     visible: false,
                     style: "classic".into(),
@@ -872,6 +911,19 @@ pub fn create_blank(id: String, name: String, mode: MapMode, width: u32, height:
             weather: serde_json::json!({ "k": "none", "i": 0.3 }),
             vision: serde_json::json!({ "on": mode == MapMode::Battlemap, "dark": 0.35, "wall": 1, "range": 12 }),
             omni_view: "2d".into(),
+            style: if mode == MapMode::Atlas {
+                Some(serde_json::json!({
+                    "preset": "fantasy_classic",
+                    "paperGrain": 0.28,
+                    "vignette": 0.24,
+                    "warmth": 0.14,
+                    "saturation": 1.02,
+                    "contrast": 1.04,
+                    "clouds": 0.10
+                }))
+            } else {
+                None
+            },
         },
         layers,
         groups: Vec::new(),
@@ -885,6 +937,20 @@ pub fn create_blank(id: String, name: String, mode: MapMode, width: u32, height:
 
 pub fn create_eldara_example(id: String) -> MapDocument {
     let mut doc = create_blank(id, "Terras de Eldara".into(), MapMode::Atlas, 1600, 1000);
+    doc.frame.subtitle = Some("Reinos da Costa de Prata".into());
+    if let Some(tl) = doc.layers.iter_mut().find(|l| l.kind == "terrain") {
+        if let Some(tc) = &mut tl.terrain_config {
+            tc.coast_style = "watercolor".into();
+            tc.coast_width = 2.8;
+            tc.coast_color = "#433422".into();
+            tc.ripple_count = 3;
+            tc.inner_bevel = 0.45;
+            tc.shore_glow = 0.6;
+            tc.hatch_strength = 0.15;
+            tc.land_base_texture = "parchment".into();
+            tc.ocean_texture = "ocean_classic".into();
+        }
+    }
     let outline = [
         [0.30, 0.21], [0.37, 0.17], [0.43, 0.22], [0.47, 0.17], [0.56, 0.20], [0.63, 0.16],
         [0.68, 0.24], [0.74, 0.27], [0.78, 0.37], [0.71, 0.40], [0.70, 0.48], [0.78, 0.54],

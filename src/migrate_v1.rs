@@ -1,6 +1,6 @@
 use crate::model::{
     create_blank, validate_document, validate_safe_id, Group, Layer, LegacyTerrainV1, MapDocument,
-    MapMode, MapObject, MapReference, Point, Point2, ShadowConfig, TerrainLayerConfig,
+    MapMode, MapObject, MapReference, Point, Point2, ShadowConfig,
 };
 use crate::packs::load_builtin_pack;
 use crate::store::DataStore;
@@ -49,25 +49,14 @@ pub fn convert_v1_to_v2(v1: &Value, new_map_id: &str, store: &DataStore) -> Resu
     };
     doc.frame.show_title = v1["frame"].as_bool().unwrap_or(true);
 
-    let coast_style = v1["coastStyle"].as_str().unwrap_or("soft").to_string();
-    let coast_width = v1["coastWidth"].as_f64().unwrap_or(20.0);
-    let mut layers = vec![Layer {
-        id: "terrain".into(),
-        name: "Terreno".into(),
-        kind: "terrain".into(),
-        visible: true,
-        locked: false,
-        opacity: 1.0,
-        blend_mode: "source-over".into(),
-        terrain_config: Some(TerrainLayerConfig {
-            checkpoint_rev: 0,
-            coast_style,
-            coast_width,
-            coast_color: "#625239".into(),
-            ripple_count: 2,
-        }),
-        ambient_light: None,
-    }];
+    let coast_style = v1["coastStyle"].as_str().unwrap_or("watercolor").to_string();
+    let coast_width = v1["coastWidth"].as_f64().unwrap_or(2.6);
+    let mut terrain_layer = Layer::terrain("terrain", "Terreno");
+    if let Some(tc) = &mut terrain_layer.terrain_config {
+        tc.coast_style = coast_style;
+        tc.coast_width = coast_width.min(6.0);
+    }
+    let mut layers = vec![terrain_layer];
 
     let mut object_layer_ids = HashSet::new();
     if let Some(arr) = v1["layers"].as_array() {
@@ -77,17 +66,11 @@ pub fn convert_v1_to_v2(v1: &Value, new_map_id: &str, store: &DataStore) -> Resu
             if !object_layer_ids.insert(lid.to_string()) {
                 return Err("IDs repetidos em camadas v1.".into());
             }
-            layers.push(Layer {
-                id: lid.into(),
-                name: l["name"].as_str().unwrap_or("Camada").into(),
-                kind: "objects".into(),
-                visible: !l["hidden"].as_bool().unwrap_or(false),
-                locked: l["locked"].as_bool().unwrap_or(false),
-                opacity: 1.0,
-                blend_mode: "source-over".into(),
-                terrain_config: None,
-                ambient_light: None,
-            });
+            let mut layer = Layer::objects(lid, l["name"].as_str().unwrap_or("Camada"));
+            layer.visible = !l["hidden"].as_bool().unwrap_or(false);
+            layer.locked = l["locked"].as_bool().unwrap_or(false);
+            layer.y_sort = true;
+            layers.push(layer);
         }
     } else {
         object_layer_ids.insert("main".into());

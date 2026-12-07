@@ -8,7 +8,13 @@ export function scatterAt(center, options, accept = () => true, rand = mulberry3
     radius = 90,
     count = 6,
     variation = 0.25,
-    rotation = 15,
+    rotation = 12,
+    minSpacing = 22,
+    randomFlip = true,
+    tint = null,
+    tintStrength = 0,
+    shadow = null,
+    existingPoints = [],
     layerId = 'main',
     groupId = null,
     width = 1600,
@@ -16,8 +22,11 @@ export function scatterAt(center, options, accept = () => true, rand = mulberry3
   } = options;
 
   const placed = [];
+  const allPts = [...existingPoints];
+  const minDist = Math.max(8, minSpacing);
   let attempts = 0;
-  while (placed.length < count && attempts < count * 8) {
+
+  while (placed.length < count && attempts < count * 12) {
     attempts++;
     const ang = rand() * Math.PI * 2;
     const dist = Math.sqrt(rand()) * radius;
@@ -25,6 +34,9 @@ export function scatterAt(center, options, accept = () => true, rand = mulberry3
     const y = Math.round(center.y + Math.sin(ang) * dist);
     if (x < 0 || y < 0 || x > width || y > height) continue;
     if (!accept(x, y)) continue;
+    if (allPts.some((p) => Math.hypot(p.x - x, p.y - y) < minDist)) continue;
+
+    allPts.push({ x, y });
     const scale = 1 + (rand() - 0.5) * 2 * variation;
     const s = Math.max(16, Math.round(size * scale));
     const rot = Math.round((rand() - 0.5) * 2 * rotation);
@@ -42,12 +54,13 @@ export function scatterAt(center, options, accept = () => true, rand = mulberry3
       width: s,
       height: s,
       rotation: rot,
-      flipX: false,
+      flipX: randomFlip ? rand() > 0.55 : false,
       flipY: false,
       opacity: 1,
-      tintStrength: 0,
+      ...(tint ? { tint } : {}),
+      tintStrength: tint ? tintStrength : 0,
       blendMode: 'source-over',
-      shadow: { on: false, blur: 8, offsetX: 3, offsetY: 4, color: 'rgba(0,0,0,0.45)' },
+      shadow: shadow || { on: true, blur: 6, offsetX: 2, offsetY: 4, color: 'rgba(28,20,12,0.34)' },
     });
   }
   return placed;

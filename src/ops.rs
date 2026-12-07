@@ -76,6 +76,39 @@ pub fn apply_op(
             candidate.objects.push(obj);
             inverse = Some(("obj.delete".into(), json!({ "id": id })));
         }
+        "obj.batchAdd" => {
+            let objs: Vec<MapObject> = serde_json::from_value(op.payload["objects"].clone())
+                .map_err(|e| format!("Lote de objetos inválido: {e}"))?;
+            let mut ids = Vec::with_capacity(objs.len());
+            for obj in objs {
+                if layer_locked(&candidate, obj.layer_id()) {
+                    return Err("Camada bloqueada.".into());
+                }
+                ids.push(obj.id().to_string());
+                candidate.objects.push(obj);
+            }
+            inverse = Some(("obj.batchDelete".into(), json!({ "ids": ids })));
+        }
+        "obj.batchDelete" => {
+            let ids: Vec<String> = serde_json::from_value(op.payload["ids"].clone())
+                .map_err(|_| "Lista de IDs inválida.".to_string())?;
+            let id_set: std::collections::HashSet<&str> = ids.iter().map(String::as_str).collect();
+            let mut removed = Vec::new();
+            let mut kept = Vec::with_capacity(candidate.objects.len());
+            let old_objs = std::mem::take(&mut candidate.objects);
+            for obj in old_objs {
+                if id_set.contains(obj.id()) {
+                    if obj.locked() || layer_locked(&candidate, obj.layer_id()) {
+                        return Err("Objeto ou camada bloqueada.".into());
+                    }
+                    removed.push(obj);
+                } else {
+                    kept.push(obj);
+                }
+            }
+            candidate.objects = kept;
+            inverse = Some(("obj.batchAdd".into(), json!({ "objects": removed })));
+        }
         "obj.delete" => {
             let id = op.payload["id"].as_str().ok_or("ID do objeto ausente.")?;
             let pos = candidate
@@ -442,6 +475,25 @@ mod tests {
         let mut doc = create_blank("m1".into(), "Mundo".into(), MapMode::Atlas, 1600, 1000);
         doc.objects.push(MapObject::sample_text("t1", "main", "Norte", 100.0, 100.0));
         let mut auth = FieldAuthorship::default();
+        // Test obj.batchAdd + inverse obj.batchDelete
+        let batch = OpEnvelope::new(
+            "batch-1",
+            1,
+            "obj.batchAdd",
+            json!({
+                "objects": [
+                    MapObject::sample_text("b1", "main", "Ilha A", 200.0, 200.0),
+                    MapObject::sample_text("b2", "main", "Ilha B", 300.0, 300.0)
+                ]
+            }),
+        );
+        let batch_out = apply_op(&mut doc, &mut auth, "alice", 2, &batch).unwrap();
+        assert_eq!(doc.objects.len(), 3);
+        let (binv_k, binv_p) = batch_out.inverse_op.unwrap();
+        assert_eq!(binv_k, "obj.batchDelete");
+        apply_op(&mut doc, &mut auth, "alice", 3, &OpEnvelope::new("batch-undo", 2, &binv_k, binv_p)).unwrap();
+        assert_eq!(doc.objects.len(), 1);
+        auth = FieldAuthorship::default();
 
         let patch_alice = OpEnvelope::patch(
             "op1",

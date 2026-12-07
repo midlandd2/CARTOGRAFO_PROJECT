@@ -56,6 +56,11 @@
   justify-content: space-between;
 }
 
+.section-card input[type="text"],
+.section-card input[type="number"],
+.section-card input[type="password"],
+.section-card select,
+.section-card textarea,
 .field input[type="text"],
 .field input[type="number"],
 .field input[type="password"],
@@ -76,6 +81,155 @@
 .row { display: flex; align-items: center; gap: 6px; }
 .row.wrap { flex-wrap: wrap; }
 .grow { flex: 1; }
+.grid-2col {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.tex-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.tex-swatch {
+  background: var(--bg-deep);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  color: var(--text);
+}
+.tex-swatch:hover { border-color: var(--border-strong); }
+.tex-swatch.active { border-color: var(--accent-2); background: var(--bg-hover); box-shadow: 0 0 0 1px var(--accent-2) inset; }
+.tex-thumb {
+  width: 100%;
+  height: 36px;
+  border-radius: 4px;
+  background-size: cover;
+  background-position: center;
+  border: 1px solid rgba(255,255,255,0.08);
+}
+.tex-swatch span:last-child {
+  font-size: 9.5px;
+  line-height: 1.15;
+  text-align: center;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.style-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px;
+}
+.style-grid.compact .style-card { padding: 6px; }
+.style-card {
+  background: var(--bg-deep);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 8px;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--text);
+}
+.style-card:hover { border-color: var(--border-strong); background: var(--bg-hover); }
+.style-card.active { border-color: var(--accent-2); background: var(--bg-hover); box-shadow: 0 0 0 1px var(--accent-2) inset; }
+.style-card strong { font-size: 11.5px; }
+.style-card small { font-size: 10px; color: var(--text-muted); line-height: 1.25; }
+.style-swatches {
+  display: flex;
+  gap: 3px;
+  height: 10px;
+}
+.style-swatches span {
+  flex: 1;
+  border-radius: 2px;
+  border: 1px solid rgba(0,0,0,0.25);
+}
+
+.studio-modal {
+  width: min(920px, 95vw);
+}
+.studio-two-col {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.studio-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+@media (max-width: 780px) {
+  .studio-two-col { grid-template-columns: 1fr; }
+}
+.preview-wrap {
+  background: var(--bg-deep);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px;
+  display: flex;
+  justify-content: center;
+}
+.preview-wrap canvas {
+  width: 100%;
+  max-width: 380px;
+  height: auto;
+  border-radius: 5px;
+  image-rendering: auto;
+}
+
+.layer-card {
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-deep);
+  cursor: pointer;
+}
+.layer-card.active { border-color: var(--accent-2); background: var(--bg-hover); }
+.layer-name-inp {
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 2px 4px;
+  border-radius: 4px;
+  min-width: 0;
+}
+.layer-name-inp:focus {
+  background: var(--bg-panel);
+  border-color: var(--accent-2);
+  outline: none;
+}
+
+.hud-zoom-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 6px;
+}
+.hud-zoom-group button {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: 4px;
+  padding: 2px 6px;
+  font-size: 11px;
+  cursor: pointer;
+}
+.hud-zoom-group button:hover { border-color: var(--accent-2); }
 
 .symbol-grid {
   display: grid;
@@ -97,8 +251,8 @@
 }
 .symbol-card:hover { border-color: var(--border-strong); }
 .symbol-card.active { border-color: var(--accent-2); background: var(--bg-hover); }
-.symbol-card canvas,
-.symbol-card img { width: 46px; height: 46px; object-fit: contain; }
+.symbol-card canvas.sym-thumb,
+.symbol-card img { width: 52px; height: 52px; object-fit: contain; }
 .symbol-card span {
   font-size: 10px;
   line-height: 1.15;

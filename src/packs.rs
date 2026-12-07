@@ -37,11 +37,13 @@ pub struct PackManifest {
 }
 
 const CORE_ATLAS_JSON: &str = include_str!("../web/packs/core-atlas/pack.json");
+const CORE_ATLAS_EXT_JSON: &str = include_str!("../web/packs/atlas-extended/pack.json");
 const CORE_BATTLEMAP_JSON: &str = include_str!("../web/packs/core-battlemap/pack.json");
 
 pub fn load_builtin_pack(pack_id: &str) -> Result<PackManifest, String> {
     let raw = match pack_id {
         "core-atlas" => CORE_ATLAS_JSON,
+        "atlas-extended" => CORE_ATLAS_EXT_JSON,
         "core-battlemap" => CORE_BATTLEMAP_JSON,
         _ => return Err("Pack nativo não encontrado.".into()),
     };
@@ -51,6 +53,7 @@ pub fn load_builtin_pack(pack_id: &str) -> Result<PackManifest, String> {
 pub fn list_packs(data_dir: &Path, user_id: &str) -> Result<Vec<PackManifest>, String> {
     let mut out = vec![
         load_builtin_pack("core-atlas")?,
+        load_builtin_pack("atlas-extended")?,
         load_builtin_pack("core-battlemap")?,
     ];
     let packs_dir = data_dir.join("packs");
@@ -93,7 +96,7 @@ pub fn resolve_pack_asset_path(
     {
         return Err("Caminho de asset inválido.".into());
     }
-    if pack_id == "core-atlas" || pack_id == "core-battlemap" {
+    if pack_id == "core-atlas" || pack_id == "atlas-extended" || pack_id == "core-battlemap" {
         return Ok((true, format!("packs/{pack_id}/{clean}")));
     }
     let full = data_dir.join("packs").join(pack_id).join(clean);
@@ -175,6 +178,9 @@ mod tests {
     fn core_atlas_pack_exposes_all_25_v020_symbols_and_blocks_traversal() {
         let manifest = load_builtin_pack("core-atlas").unwrap();
         assert_eq!(manifest.assets.len(), 25);
+        let ext = load_builtin_pack("atlas-extended").unwrap();
+        assert!(ext.assets.len() >= 26);
+        assert!(ext.assets.iter().all(|a| a.tintable));
         assert!(manifest
             .assets
             .iter()

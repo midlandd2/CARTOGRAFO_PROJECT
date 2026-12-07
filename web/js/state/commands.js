@@ -5,6 +5,16 @@ export function applyOpLocally(doc, op) {
     case 'obj.add':
       if (p.object) doc.objects.push(structuredClone(p.object));
       break;
+    case 'obj.batchAdd':
+      if (Array.isArray(p.objects)) {
+        for (const o of p.objects) doc.objects.push(structuredClone(o));
+      }
+      break;
+    case 'obj.batchDelete': {
+      const idSet = new Set(p.ids || []);
+      doc.objects = doc.objects.filter((o) => !idSet.has(o.id));
+      break;
+    }
     case 'obj.delete':
       doc.objects = doc.objects.filter((o) => o.id !== p.id);
       break;
@@ -19,6 +29,18 @@ export function applyOpLocally(doc, op) {
       }
       break;
     }
+    case 'obj.reorder': {
+      const idx = doc.objects.findIndex((o) => o.id === p.id);
+      if (idx >= 0) {
+        const [item] = doc.objects.splice(idx, 1);
+        const dir = p.direction;
+        if (dir === 'front') doc.objects.push(item);
+        else if (dir === 'back') doc.objects.unshift(item);
+        else if (dir === 'forward') doc.objects.splice(Math.min(doc.objects.length, idx + 1), 0, item);
+        else if (dir === 'backward') doc.objects.splice(Math.max(0, idx - 1), 0, item);
+      }
+      break;
+    }
     case 'obj.setOrder': {
       const byId = new Map(doc.objects.map((o) => [o.id, o]));
       const next = [];
@@ -29,6 +51,32 @@ export function applyOpLocally(doc, op) {
       doc.objects = next;
       break;
     }
+    case 'layer.reorder': {
+      const byId = new Map(doc.layers.map((l) => [l.id, l]));
+      const next = [];
+      for (const id of p.order || []) {
+        if (byId.has(id)) { next.push(byId.get(id)); byId.delete(id); }
+      }
+      for (const l of byId.values()) next.push(l);
+      doc.layers = next;
+      break;
+    }
+    case 'group.add':
+      if (p.group) doc.groups.push(structuredClone(p.group));
+      if (Array.isArray(p.memberIds) && p.group?.id) {
+        const set = new Set(p.memberIds);
+        for (const o of doc.objects) if (set.has(o.id)) o.groupId = p.group.id;
+      }
+      break;
+    case 'group.patch': {
+      const g = (doc.groups || []).find((x) => x.id === p.id);
+      if (g && p.name != null) g.name = p.name;
+      break;
+    }
+    case 'group.delete':
+      doc.groups = (doc.groups || []).filter((g) => g.id !== p.id);
+      for (const o of doc.objects) if (o.groupId === p.id) delete o.groupId;
+      break;
     case 'layer.add':
       if (p.layer) doc.layers.push(structuredClone(p.layer));
       break;

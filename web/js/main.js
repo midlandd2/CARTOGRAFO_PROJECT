@@ -3,14 +3,17 @@ import { detectEmbedConfig, createOmniBridge } from './bridge.js';
 import { createEditorStore } from './state/store.js';
 import { CommandManager, applyOpLocally } from './state/commands.js';
 import { consolidateLegacyTerrain } from './state/v1-import.js';
-import { TerrainChunkStore, TERRAIN_PALETTE } from './engine/terrain-chunks.js';
-import { MapRenderer, PackImageCache } from './engine/renderer.js';
+import { TerrainChunkStore } from './engine/terrain-chunks.js';
+import { MapRenderer, PackImageCache, hitHandle } from './engine/renderer.js';
 import { snapPoint } from './engine/grid-frame.js';
 import { scatterAt } from './tools/scatter.js';
 import { makeWallSegment, makeRoomFloorAndWalls, splitWallWithOpening } from './tools/wall-tool.js';
 import { openOmnivttModal } from './ui/omnivtt-modal.js';
 import { openProjectsModal } from './ui/projects-modal.js';
+import { openNewMapModal } from './ui/new-map-modal.js';
 import { openHistoryModal } from './ui/history-modal.js';
+import { openExportModal } from './ui/export-modal.js';
+import { renderSidebarTab, PATH_PRESETS } from './ui/sidebar-panels.js';
 import { showToast } from './ui/toast.js';
 
 const { embed, theme } = detectEmbedConfig(location.search);
@@ -23,6 +26,10 @@ const store = createEditorStore({ embed, theme });
 const chunks = new TerrainChunkStore();
 const images = new PackImageCache();
 const renderer = new MapRenderer(chunks, images);
+
+const undoTimeline = [];
+const redoTimeline = [];
+
 const commands = new CommandManager({
   api,
   onDocChange(doc) {
@@ -33,23 +40,45 @@ const commands = new CommandManager({
   onNotice(msg) { showToast(msg); },
 });
 
+const rawApplyLocal = commands.applyLocal.bind(commands);
+commands.applyLocal = async (kind, payload) => {
+  const res = await rawApplyLocal(kind, payload);
+  if (res?.ok !== false) {
+    undoTimeline.push('op');
+    redoTimeline.length = 0;
+  }
+  return res;
+};
+
 let ws = null;
 let referenceImg = null;
 let rafPending = false;
 let sidebarTab = 'tools';
 let dragState = null;
+let pendingPathPoints = [];
+let hoverPt = null;
 
-const TOOLS = [
-  { id: 'select', icon: '➤', label: 'Sel' },
-  { id: 'terrain', icon: '⛰', label: 'Terra' },
-  { id: 'symbols', icon: '🌲', label: 'Símb' },
-  { id: 'path', icon: '〰', label: 'Cam' },
-  { id: 'text', icon: 'T', label: 'Texto' },
-  { id: 'wall', icon: '🧱', label: 'Par' },
-  { id: 'room', icon: '▢', label: 'Sala' },
-  { id: 'light', icon: '💡', label: 'Luz' },
-  { id: 'pan', icon: '✋', label: 'Vista' },
-];
+function getToolsForMode(mode) {
+  const base = [
+    { id: 'select', icon: '➤', label: 'Sel', key: 'V' },
+    { id: 'mask', icon: '🗻', label: 'Terra', key: 'M' },
+    { id: 'paint', icon: '🎨', label: 'Bioma', key: 'B' },
+    { id: 'symbols', icon: '🏰', label: 'Carimbo', key: 'S' },
+    { id: 'path', icon: '〰', label: 'Cam.', key: 'P' },
+    { id: 'region', icon: '⬠', label: 'Região', key: 'R' },
+    { id: 'text', icon: 'T', label: 'Texto', key: 'T' },
+    { id: 'pin', icon: '📍', label: 'Pin', key: 'N' },
+  ];
+  if (mode === 'battlemap') {
+    base.push(
+      { id: 'wall', icon: '🧱', label: 'Par', key: 'W' },
+      { id: 'room', icon: '▢', label: 'Sala', key: 'Q' },
+      { id: 'light', icon: '💡', label: 'Luz', key: 'L' }
+    );
+  }
+  base.push({ id: 'pan', icon: '✋', label: 'Vista', key: 'H' });
+  return base;
+}
 
 function requestDraw() {
   if (rafPending) return;
@@ -78,18 +107,54 @@ function fitToViewport(doc) {
   const c = getCanvas();
   if (!c || !doc) return;
   const r = c.getBoundingClientRect();
-  const z = Math.min((r.width - 48) / doc.width, (r.height - 48) / doc.height, 1);
+  if (!r.width || !r.height) return;
+  const z = Math.min((r.width - 48) / doc.width, (r.height - 48) / doc.height, 1.15);
   store.set({
-    zoom: Math.max(0.2, z),
+    zoom: Math.max(0.18, z),
     panX: Math.round((r.width - doc.width * z) / 2),
     panY: Math.round((r.height - doc.height * z) / 2),
   });
+}
+
+function getBrushCursorForState(st) {
+  if (!hoverPt) return null;
+  if (st.activeTool === 'mask' || st.activeTool === 'paint') {
+    return {
+      kind: 'ring',
+      x: hoverPt.x,
+      y: hoverPt.y,
+      radius: st.brushSize / 2,
+      color: st.activeTool === 'mask' && st.maskOp !== 'land' ? '#ff8e72' : '#6cf0d2',
+    };
+  }
+  if (st.activeTool === 'symbols') {
+    if (st.scatterMode) {
+      return { kind: 'ring', x: hoverPt.x, y: hoverPt.y, radius: 95, color: '#ffb547' };
+    }
+    return {
+      kind: 'symbol',
+      x: hoverPt.x,
+      y: hoverPt.y,
+      packId: st.activePackId,
+      assetId: st.activeAssetId,
+      size: st.symbolSize,
+      rotation: st.symbolRotation,
+      flipX: st.symbolFlipX,
+    };
+  }
+  return null;
 }
 
 function drawCanvas() {
   const c = getCanvas();
   const st = store.get();
   if (!c || !st.doc) return;
+
+  const styleFilter = st.doc.mode === 'atlas' && st.doc.atmosphere?.style
+    ? `saturate(${st.doc.atmosphere.style.saturation ?? 1}) contrast(${st.doc.atmosphere.style.contrast ?? 1})`
+    : 'none';
+  if (c.style.filter !== styleFilter) c.style.filter = styleFilter;
+
   const dpr = Math.min(2, window.devicePixelRatio || 1);
   const w = c.clientWidth;
   const h = c.clientHeight;
@@ -104,6 +169,14 @@ function drawCanvas() {
   ctx.save();
   ctx.translate(st.panX, st.panY);
   ctx.scale(st.zoom, st.zoom);
+
+  const previewPath = pendingPathPoints.length
+    ? {
+        kind: st.activeTool === 'region' ? 'region' : 'path',
+        points: hoverPt ? [...pendingPathPoints, hoverPt] : pendingPathPoints,
+      }
+    : null;
+
   renderer.render(ctx, st.doc, {
     selectedIds: st.selectedIds,
     showGrid: st.doc.grid?.type !== 'none',
@@ -111,6 +184,9 @@ function drawCanvas() {
     showHiddenWallsOverlay: st.doc.mode === 'battlemap' || st.activeTool === 'wall' || st.activeTool === 'room',
     cursors: st.cursors,
     referenceImg,
+    zoom: st.zoom,
+    brushCursor: getBrushCursorForState(st),
+    previewPath,
   });
 
   if (dragState?.previewRect) {
@@ -124,8 +200,25 @@ function drawCanvas() {
     ctx.strokeStyle = '#ffb547';
     ctx.lineWidth = 4 / st.zoom;
     ctx.beginPath(); ctx.moveTo(l.x1, l.y1); ctx.lineTo(l.x2, l.y2); ctx.stroke();
+  } else if (dragState?.kind === 'path-freehand' && dragState.points?.length > 1) {
+    ctx.strokeStyle = st.pathColor || '#568b99';
+    ctx.lineWidth = st.pathWidth || 6;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    dragState.points.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+    ctx.stroke();
   }
   ctx.restore();
+}
+
+function updateHudReadout() {
+  const st = store.get();
+  const zoomEl = document.getElementById('hud-zoom-val');
+  if (zoomEl) zoomEl.textContent = `${Math.round(st.zoom * 100)}%`;
+  const coordEl = document.getElementById('hud-coords');
+  if (coordEl && hoverPt) {
+    coordEl.textContent = `${Math.round(hoverPt.x)}, ${Math.round(hoverPt.y)}`;
+  }
 }
 
 async function openMap(mapId) {
@@ -134,8 +227,11 @@ async function openMap(mapId) {
     try { localStorage.setItem('cartografo.lastMapId', mapId); } catch { /* ignore */ }
     chunks.clear();
     chunks.resize(data.document.width, data.document.height);
+    renderer.terrainCompositor.clear();
+    undoTimeline.length = 0;
+    redoTimeline.length = 0;
+    pendingPathPoints = [];
 
-    // Baixa chunks existentes
     for (const ch of data.chunks || []) {
       if (ch.maskHash) {
         const b = await api.getChunk(mapId, ch.layerId, ch.cx, ch.cy, 'mask');
@@ -145,13 +241,23 @@ async function openMap(mapId) {
         const b = await api.getChunk(mapId, ch.layerId, ch.cx, ch.cy, 'paint');
         await chunks.loadChunkImage(ch.layerId, ch.cx, ch.cy, 'paint', b);
       }
+      if (ch.waterHash) {
+        const b = await api.getChunk(mapId, ch.layerId, ch.cx, ch.cy, 'water');
+        await chunks.loadChunkImage(ch.layerId, ch.cx, ch.cy, 'water', b);
+      }
     }
 
-    // Consolida terreno v1 na primeira abertura, se houver
     if (data.document.legacyTerrain) {
       await consolidateLegacyTerrain(data.document, chunks, api);
       await api.postOp(mapId, { opId: `leg-${Date.now()}`, baseRev: data.meta.revision, kind: 'terrain.clearLegacy', payload: {} });
       delete data.document.legacyTerrain;
+    }
+
+    referenceImg = null;
+    if (data.document.reference?.assetId) {
+      const im = new Image();
+      im.onload = () => { referenceImg = im; requestDraw(); };
+      im.src = `./api/assets/${encodeURIComponent(data.document.reference.assetId)}`;
     }
 
     const objLayer = data.document.layers.find((l) => l.kind === 'objects') || data.document.layers[0];
@@ -165,9 +271,10 @@ async function openMap(mapId) {
       activeAssetId: data.document.mode === 'battlemap' ? 'table-round' : 'mountain',
     });
     commands.load(data.document, data.meta.revision);
+    renderUI();
     fitToViewport(data.document);
     connectWs(mapId);
-    renderUI();
+    requestDraw();
   } catch (err) {
     showToast(err.message || 'Erro ao abrir mapa.', 'err');
   }
@@ -215,241 +322,64 @@ async function flushDirtyTerrain() {
   }
 }
 
+async function performUndo() {
+  const kind = undoTimeline.pop();
+  if (!kind) {
+    await commands.undo();
+    return;
+  }
+  redoTimeline.push(kind);
+  if (kind === 'terrain') {
+    chunks.undoTerrain();
+    requestDraw();
+    await flushDirtyTerrain();
+  } else {
+    await commands.undo();
+    renderSidebar();
+  }
+}
+
+async function performRedo() {
+  const kind = redoTimeline.pop();
+  if (!kind) {
+    await commands.redo();
+    return;
+  }
+  undoTimeline.push(kind);
+  if (kind === 'terrain') {
+    chunks.redoTerrain();
+    requestDraw();
+    await flushDirtyTerrain();
+  } else {
+    await commands.redo();
+    renderSidebar();
+  }
+}
+
 function renderSidebar() {
   const body = document.getElementById('sidebar-body');
-  const st = store.get();
-  if (!body || !st.doc) return;
+  renderSidebarTab(body, sidebarTab, {
+    store,
+    commands,
+    chunks,
+    images,
+    api,
+    renderSidebar,
+    requestDraw,
+    flushDirtyTerrain,
+    setReferenceImg: (im) => { referenceImg = im; },
+    openNewMap: (tab) => openNewMapModal({ initialTab: tab, chunks, onOpenMap: openMap }),
+  });
+}
 
-  if (sidebarTab === 'layers') {
-    body.innerHTML = `
-      <div class="section-card">
-        <div class="section-title">
-          <span>Camadas (${st.doc.layers.length}/50)</span>
-          <button class="btn sm portal" id="add-layer-btn">+ Camada</button>
-        </div>
-        ${[...st.doc.layers].reverse().map((l) => `
-          <div class="layer-row ${st.activeLayerId === l.id ? 'active' : ''}" data-lid="${l.id}">
-            <span class="layer-kind">${l.kind}</span>
-            <span class="grow">${l.name}</span>
-            <button class="btn sm" data-vis="${l.id}" title="Visibilidade">${l.visible ? '👁' : '🚫'}</button>
-            <button class="btn sm" data-lock="${l.id}" title="Bloquear">${l.locked ? '🔒' : '🔓'}</button>
-          </div>
-        `).join('')}
-      </div>
-      <div class="section-card">
-        <div class="section-title"><span>Visibilidade e Tema</span></div>
-        <div class="field">
-          <label><span>Acesso do Mapa</span></label>
-          <select id="vis-select" ${st.isOwner ? '' : 'disabled'}>
-            <option value="private" ${st.meta?.visibility === 'private' ? 'selected' : ''}>Privado (só eu)</option>
-            <option value="shared" ${st.meta?.visibility === 'shared' ? 'selected' : ''}>Compartilhado (ver/duplicar)</option>
-            <option value="collab" ${st.meta?.visibility === 'collab' ? 'selected' : ''}>Colaborativo (editar juntos)</option>
-          </select>
-        </div>
-        <button class="btn" id="toggle-theme-btn">Alternar Tema (${st.theme === 'noiteindigo' ? 'Noite índigo' : 'Ateliê'})</button>
-      </div>
-    `;
-    body.querySelectorAll('[data-lid]').forEach((el) => {
-      el.onclick = (e) => {
-        if (e.target.closest('button')) return;
-        store.set({ activeLayerId: el.dataset.lid });
-        renderSidebar();
-      };
-    });
-    body.querySelectorAll('[data-vis]').forEach((b) => {
-      b.onclick = async () => {
-        const l = st.doc.layers.find((x) => x.id === b.dataset.vis);
-        await commands.applyLocal('layer.patch', { id: l.id, patch: { visible: !l.visible } });
-        renderSidebar();
-      };
-    });
-    body.querySelectorAll('[data-lock]').forEach((b) => {
-      b.onclick = async () => {
-        const l = st.doc.layers.find((x) => x.id === b.dataset.lock);
-        await commands.applyLocal('layer.patch', { id: l.id, patch: { locked: !l.locked } });
-        renderSidebar();
-      };
-    });
-    body.querySelector('#add-layer-btn').onclick = async () => {
-      const name = prompt('Nome da nova camada de objetos:', 'Nova camada');
-      if (!name) return;
-      await commands.applyLocal('layer.add', {
-        layer: { id: `l_${Date.now()}`, name, kind: 'objects', visible: true, locked: false, opacity: 1, blendMode: 'source-over' },
-      });
-      renderSidebar();
-    };
-    body.querySelector('#vis-select').onchange = async (e) => {
-      try {
-        const res = await api.patchMap(st.doc.id, { visibility: e.target.value });
-        store.set({ meta: res.meta });
-        showToast('Visibilidade atualizada.');
-      } catch (err) { showToast(err.message, 'err'); }
-    };
-    body.querySelector('#toggle-theme-btn').onclick = () => {
-      const next = st.theme === 'noiteindigo' ? 'atelier' : 'noiteindigo';
-      document.body.className = `theme-${next}`;
-      store.set({ theme: next });
-      renderSidebar();
-    };
-    return;
-  }
-
-  if (sidebarTab === 'grid') {
-    const g = st.doc.grid || {};
-    body.innerHTML = `
-      <div class="section-card">
-        <div class="section-title"><span>Grade e Snap</span></div>
-        <div class="field"><label><span>Tipo de Grade</span></label>
-          <select id="grid-type">
-            <option value="none" ${g.type === 'none' ? 'selected' : ''}>Sem grade</option>
-            <option value="square" ${g.type === 'square' ? 'selected' : ''}>Quadrada (OmniVTT)</option>
-            <option value="hex-pointy" ${g.type === 'hex-pointy' ? 'selected' : ''}>Hexagonal (vertical)</option>
-            <option value="hex-flat" ${g.type === 'hex-flat' ? 'selected' : ''}>Hexagonal (horizontal)</option>
-          </select>
-        </div>
-        <div class="field"><label><span>Tamanho da Célula (px)</span><span>${g.cellPx || 70}</span></label>
-          <input type="range" id="grid-cell" min="24" max="200" value="${g.cellPx || 70}">
-        </div>
-        <div class="field"><label><span>Alinhamento (Snap)</span></label>
-          <select id="grid-snap">
-            <option value="off" ${g.snap === 'off' ? 'selected' : ''}>Livre</option>
-            <option value="full" ${g.snap === 'full' ? 'selected' : ''}>Célula inteira</option>
-            <option value="half" ${g.snap === 'half' ? 'selected' : ''}>Meia célula (OmniVTT)</option>
-          </select>
-        </div>
-      </div>
-      <div class="section-card">
-        <div class="section-title"><span>Fundo e OmniVTT</span></div>
-        <div class="field"><label><span>Projeção inicial no OmniVTT</span></label>
-          <select id="omni-view">
-            <option value="2d" ${st.doc.atmosphere?.omniView === '2d' ? 'selected' : ''}>2D (Vista de cima)</option>
-            <option value="iso" ${st.doc.atmosphere?.omniView === 'iso' ? 'selected' : ''}>Isométrica</option>
-          </select>
-        </div>
-      </div>
-    `;
-    const saveGrid = (patch) => commands.applyLocal('doc.meta', { grid: { ...st.doc.grid, ...patch } });
-    body.querySelector('#grid-type').onchange = (e) => saveGrid({ type: e.target.value });
-    body.querySelector('#grid-snap').onchange = (e) => saveGrid({ snap: e.target.value });
-    body.querySelector('#grid-cell').onchange = (e) => saveGrid({ cellPx: Number(e.target.value) });
-    body.querySelector('#omni-view').onchange = (e) => commands.applyLocal('doc.meta', {
-      atmosphere: { ...st.doc.atmosphere, omniView: e.target.value },
-    });
-    return;
-  }
-
-  // Aba principal: Ferramentas & Packs
-  const tool = st.activeTool;
-  if (tool === 'terrain') {
-    body.innerHTML = `
-      <div class="section-card">
-        <div class="section-title"><span>Pincel de Terreno (Chunks 512px)</span></div>
-        <div class="row">
-          <button class="btn grow ${st.terrainMode === 'land' ? 'portal' : ''}" data-tm="land">Terra</button>
-          <button class="btn grow ${st.terrainMode === 'water' ? 'portal' : ''}" data-tm="water">Água</button>
-          <button class="btn grow ${st.terrainMode === 'paint' ? 'portal' : ''}" data-tm="paint">Pintar</button>
-        </div>
-        <div class="field"><label><span>Tamanho</span><span>${st.brushSize}px</span></label>
-          <input type="range" id="br-size" min="12" max="400" value="${st.brushSize}">
-        </div>
-        <div class="field"><label><span>Bioma / Piso</span></label>
-          <select id="br-preset">${TERRAIN_PALETTE.map((t) => `<option value="${t.id}" ${st.terrainPreset === t.id ? 'selected' : ''}>${t.name}</option>`).join('')}</select>
-        </div>
-      </div>
-    `;
-    body.querySelectorAll('[data-tm]').forEach((b) => {
-      b.onclick = () => { store.set({ terrainMode: b.dataset.tm }); renderSidebar(); };
-    });
-    body.querySelector('#br-size').oninput = (e) => store.set({ brushSize: Number(e.target.value) });
-    body.querySelector('#br-preset').onchange = (e) => store.set({ terrainPreset: e.target.value });
-  } else if (tool === 'symbols') {
-    const pack = st.packs.find((p) => p.id === st.activePackId) || st.packs[0];
-    body.innerHTML = `
-      <div class="section-card">
-        <div class="section-title"><span>Packs Abertos</span>
-          <label class="btn sm" style="cursor:pointer">+ Subir PNG/SVG<input type="file" id="up-sym" accept=".png,.webp,.svg" hidden></label>
-        </div>
-        <select id="pack-sel" style="width:100%;padding:5px;border-radius:6px;background:var(--bg-deep);color:var(--text);border:1px solid var(--border)">
-          ${st.packs.map((p) => `<option value="${p.id}" ${p.id === pack?.id ? 'selected' : ''}>${p.name} (${p.assets.length})</option>`).join('')}
-        </select>
-        <label class="row"><input type="checkbox" id="chk-scatter" ${st.scatterMode ? 'checked' : ''}><span>Modo Dispersar</span></label>
-        <label class="row"><input type="checkbox" id="chk-land" ${st.scatterLandOnly ? 'checked' : ''}><span>Apenas em terra</span></label>
-      </div>
-      <div class="symbol-grid">
-        ${(pack?.assets || []).map((a) => `
-          <div class="symbol-card ${st.activeAssetId === a.id ? 'active' : ''}" data-aid="${a.id}">
-            <img src="./api/packs/${encodeURIComponent(pack.id)}/assets/${a.file}" alt="${a.name}">
-            <span>${a.name}</span>
-          </div>
-        `).join('')}
-      </div>
-    `;
-    body.querySelector('#pack-sel').onchange = (e) => {
-      const p = st.packs.find((x) => x.id === e.target.value);
-      store.set({ activePackId: p.id, activeAssetId: p.assets[0]?.id || '' });
-      renderSidebar();
-    };
-    body.querySelector('#chk-scatter').onchange = (e) => store.set({ scatterMode: e.target.checked });
-    body.querySelector('#chk-land').onchange = (e) => store.set({ scatterLandOnly: e.target.checked });
-    body.querySelectorAll('[data-aid]').forEach((el) => {
-      el.onclick = () => { store.set({ activeAssetId: el.dataset.aid }); renderSidebar(); };
-    });
-    body.querySelector('#up-sym').onchange = async (e) => {
-      const f = e.target.files?.[0];
-      if (!f) return;
-      try {
-        const res = await api.uploadCustomAsset(f.name.replace(/\.[^.]+$/, ''), f.type || 'image/png', await f.arrayBuffer());
-        const { packs } = await api.listPacks();
-        images.setPacks(packs);
-        store.set({ packs, activePackId: `custom-${st.user.id}`, activeAssetId: res.asset.id });
-        showToast('Símbolo personalizado adicionado!');
-        renderSidebar();
-      } catch (err) { showToast(err.message, 'err'); }
-    };
-  } else if (tool === 'wall' || tool === 'room') {
-    body.innerHTML = `
-      <div class="section-card">
-        <div class="section-title"><span>${tool === 'room' ? 'Assistente de Sala (Piso + Paredes)' : 'Paredes & Portas (OmniVTT)'}</span></div>
-        <div class="field"><label><span>Tipo no OmniVTT</span></label>
-          <select id="wall-kind">
-            <option value="wall" ${st.wallKind === 'wall' ? 'selected' : ''}>Parede sólida (wall)</option>
-            <option value="door" ${st.wallKind === 'door' ? 'selected' : ''}>Porta (door)</option>
-            <option value="secret" ${st.wallKind === 'secret' ? 'selected' : ''}>Porta secreta (secret)</option>
-            <option value="window" ${st.wallKind === 'window' ? 'selected' : ''}>Janela (window)</option>
-            <option value="terrain" ${st.wallKind === 'terrain' ? 'selected' : ''}>Terreno limitado (terrain)</option>
-            <option value="invisible" ${st.wallKind === 'invisible' ? 'selected' : ''}>Invisível (invisible)</option>
-            <option value="ethereal" ${st.wallKind === 'ethereal' ? 'selected' : ''}>Etérea (ethereal)</option>
-          </select>
-        </div>
-        <p style="font-size:11.5px;color:var(--text-muted);margin:0">
-          ${tool === 'room'
-            ? 'Arraste no mapa para criar piso + 4 paredes alinhadas ao snap da grade.'
-            : 'Arraste para traçar paredes. Ao clicar numa parede existente com Porta/Janela, ela é dividida automaticamente!'}
-        </p>
-      </div>
-    `;
-    body.querySelector('#wall-kind').onchange = (e) => store.set({ wallKind: e.target.value });
-  } else {
-    body.innerHTML = `
-      <div class="section-card">
-        <div class="section-title"><span>Ferramenta Ativa: ${tool}</span></div>
-        <p style="font-size:12px;color:var(--text-muted);margin:0">
-          Clique no mapa para usar a ferramenta selecionada. Use <strong>Espaço + arraste</strong> (ou Roda do mouse) para navegar e zoom, e <strong>Ctrl+Z</strong> para desfazer.
-        </p>
-        ${st.selectedIds.size ? `<button class="btn danger" id="del-sel-btn">Excluir seleção (${st.selectedIds.size})</button>` : ''}
-      </div>
-    `;
-    const delBtn = body.querySelector('#del-sel-btn');
-    if (delBtn) {
-      delBtn.onclick = async () => {
-        for (const id of st.selectedIds) {
-          await commands.applyLocal('obj.delete', { id });
-        }
-        store.set({ selectedIds: new Set() });
-        renderSidebar();
-      };
-    }
-  }
+function selectTool(toolId) {
+  pendingPathPoints = [];
+  store.set({ activeTool: toolId });
+  document.querySelectorAll('[data-tool]').forEach((x) => x.classList.toggle('active', x.dataset.tool === toolId));
+  sidebarTab = 'tools';
+  document.querySelectorAll('[data-tab]').forEach((x) => x.classList.toggle('active', x.dataset.tab === 'tools'));
+  renderSidebar();
+  requestDraw();
 }
 
 function renderUI() {
@@ -462,7 +392,7 @@ function renderUI() {
           <div class="modal-head"><h3>🧭 Entrar no Cartógrafo 1.0</h3></div>
           <div class="modal-body">
             <div class="field"><label><span>Criar novo perfil</span></label><input type="text" id="reg-name" placeholder="Seu nome (ex.: Mestre)"></div>
-            <div class="row"><button class="btn portal grow" id="reg-btn">Criar Perfil e Entrar</button></div>
+            <div class="row"><button type="button" class="btn portal grow" id="reg-btn">Criar Perfil e Entrar</button></div>
             <div id="prof-list" style="display:flex;flex-direction:column;gap:6px"></div>
           </div>
         </div>
@@ -472,7 +402,7 @@ function renderUI() {
       const pl = root.querySelector('#prof-list');
       if (info.profiles?.length) {
         pl.innerHTML = `<div class="section-title"><span>Perfis existentes</span></div>` + info.profiles.map((p) =>
-          `<button class="btn" data-pid="${p.id}">Entrar como ${p.name}</button>`
+          `<button type="button" class="btn" data-pid="${p.id}">Entrar como ${p.name}</button>`
         ).join('');
         pl.querySelectorAll('[data-pid]').forEach((b) => {
           b.onclick = async () => {
@@ -495,36 +425,45 @@ function renderUI() {
     return;
   }
 
+  const tools = getToolsForMode(st.doc?.mode);
   root.innerHTML = `
     <header class="topbar">
       <div class="brand">🧭 Cartógrafo <small>1.0</small></div>
       <input class="map-title-input" id="map-name-inp" value="${st.doc?.name || ''}" placeholder="Nome do mapa">
-      <button class="btn" id="btn-projects">📁 Projetos</button>
-      <button class="btn" id="btn-history">🕒 Histórico</button>
+      <button type="button" class="btn primary" id="btn-new-atlas">✨ Novo Atlas</button>
+      <button type="button" class="btn" id="btn-projects">📁 Projetos</button>
+      <button type="button" class="btn" id="btn-history">🕒 Histórico</button>
       <div class="spacer"></div>
-      <button class="btn" id="btn-undo" title="Desfazer (Ctrl+Z)">↶</button>
-      <button class="btn" id="btn-redo" title="Refazer (Ctrl+Y)">↷</button>
-      <button class="btn" id="btn-save" title="Salvar Checkpoint (Ctrl+S)">💾 Salvar</button>
-      <button class="btn" id="btn-png">⬇ PNG</button>
-      <button class="btn portal" id="btn-omni">${st.embed ? '⚔ Exportar para o Omni' : '⚔ OmniVTT'}</button>
+      <button type="button" class="btn" id="btn-undo" title="Desfazer (Ctrl+Z)">↶</button>
+      <button type="button" class="btn" id="btn-redo" title="Refazer (Ctrl+Y)">↷</button>
+      <button type="button" class="btn" id="btn-save" title="Salvar Checkpoint (Ctrl+S)">💾 Salvar</button>
+      <button type="button" class="btn" id="btn-png">⬇ PNG</button>
+      <button type="button" class="btn portal" id="btn-omni">${st.embed ? '⚔ Exportar para o Omni' : '⚔ OmniVTT'}</button>
     </header>
     <div class="workspace">
       <aside class="toolbar">
-        ${TOOLS.map((t) => `<button class="tool-btn ${st.activeTool === t.id ? 'active' : ''}" data-tool="${t.id}" title="${t.label}">${t.icon}<span>${t.label}</span></button>`).join('')}
+        ${tools.map((t) => `<button type="button" class="tool-btn ${st.activeTool === t.id ? 'active' : ''}" data-tool="${t.id}" title="${t.label} (${t.key})">${t.icon}<span>${t.label}</span></button>`).join('')}
       </aside>
       <main class="viewport-wrap">
         <canvas id="map-canvas"></canvas>
         <div class="hud-pill">
-          <span>${st.doc?.width || 0}×${st.doc?.height || 0} px</span>
+          <span>${st.doc?.width || 0}×${st.doc?.height || 0}</span>
           <span>${st.doc?.mode === 'battlemap' ? 'Battlemap' : 'Atlas'}</span>
-          <span>${st.doc?.walls?.length || 0} paredes</span>
+          <span id="hud-coords">0, 0</span>
+          <span class="hud-zoom-group">
+            <button type="button" id="zoom-out">−</button>
+            <span id="hud-zoom-val">${Math.round(st.zoom * 100)}%</span>
+            <button type="button" id="zoom-in">+</button>
+            <button type="button" id="zoom-fit">Ajustar</button>
+          </span>
         </div>
       </main>
       <aside class="sidebar">
         <div class="sidebar-tabs">
-          <button class="sidebar-tab ${sidebarTab === 'tools' ? 'active' : ''}" data-tab="tools">Ferramentas</button>
-          <button class="sidebar-tab ${sidebarTab === 'layers' ? 'active' : ''}" data-tab="layers">Camadas</button>
-          <button class="sidebar-tab ${sidebarTab === 'grid' ? 'active' : ''}" data-tab="grid">Grade / VTT</button>
+          <button type="button" class="sidebar-tab ${sidebarTab === 'tools' ? 'active' : ''}" data-tab="tools">Ferramenta</button>
+          <button type="button" class="sidebar-tab ${sidebarTab === 'style' ? 'active' : ''}" data-tab="style">Estilo</button>
+          <button type="button" class="sidebar-tab ${sidebarTab === 'layers' ? 'active' : ''}" data-tab="layers">Camadas</button>
+          <button type="button" class="sidebar-tab ${sidebarTab === 'grid' ? 'active' : ''}" data-tab="grid">Grade</button>
         </div>
         <div class="sidebar-body" id="sidebar-body"></div>
       </aside>
@@ -532,12 +471,7 @@ function renderUI() {
   `;
 
   root.querySelectorAll('[data-tool]').forEach((b) => {
-    b.onclick = () => {
-      store.set({ activeTool: b.dataset.tool });
-      root.querySelectorAll('[data-tool]').forEach((x) => x.classList.toggle('active', x.dataset.tool === b.dataset.tool));
-      renderSidebar();
-      requestDraw();
-    };
+    b.onclick = () => selectTool(b.dataset.tool);
   });
   root.querySelectorAll('[data-tab]').forEach((b) => {
     b.onclick = () => {
@@ -548,32 +482,79 @@ function renderUI() {
   });
 
   root.querySelector('#map-name-inp').onchange = (e) => commands.applyLocal('doc.meta', { name: e.target.value });
-  root.querySelector('#btn-projects').onclick = () => openProjectsModal({ onOpenMap: openMap });
+  root.querySelector('#btn-new-atlas').onclick = () => openNewMapModal({ initialTab: 'atlas', chunks, onOpenMap: openMap });
+  root.querySelector('#btn-projects').onclick = () => openProjectsModal({ chunks, onOpenMap: openMap });
   root.querySelector('#btn-history').onclick = () => st.doc && openHistoryModal({ mapId: st.doc.id, onRestored: (d, r) => commands.load(d, r) });
-  root.querySelector('#btn-undo').onclick = () => commands.undo();
-  root.querySelector('#btn-redo').onclick = () => commands.redo();
+  root.querySelector('#btn-undo').onclick = () => performUndo();
+  root.querySelector('#btn-redo').onclick = () => performRedo();
   root.querySelector('#btn-save').onclick = async () => {
     if (!st.doc) return;
     await flushDirtyTerrain();
     const res = await api.checkpoint(st.doc.id);
     showToast(`Checkpoint rev ${res.rev} salvo!`);
   };
-  root.querySelector('#btn-png').onclick = () => {
-    if (!st.doc) return;
-    const out = renderer.exportToCanvas(st.doc, { scale: 1, showGrid: st.doc.grid?.type !== 'none', showLighting: true, referenceImg });
-    out.toBlob((blob) => {
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = `${(st.doc.name || 'mapa').toLowerCase().replace(/[^a-z0-9]+/g, '-')}.png`;
-      a.click();
-    }, 'image/png');
-  };
+  root.querySelector('#btn-png').onclick = () => st.doc && openExportModal({ doc: st.doc, renderer, referenceImg });
   root.querySelector('#btn-omni').onclick = () => st.doc && openOmnivttModal({
     doc: st.doc, renderer, referenceImg, embed: st.embed, bridge,
   });
 
+  root.querySelector('#zoom-in').onclick = () => { store.set({ zoom: Math.min(4, store.get().zoom * 1.2) }); updateHudReadout(); requestDraw(); };
+  root.querySelector('#zoom-out').onclick = () => { store.set({ zoom: Math.max(0.15, store.get().zoom * 0.82) }); updateHudReadout(); requestDraw(); };
+  root.querySelector('#zoom-fit').onclick = () => { fitToViewport(store.get().doc); updateHudReadout(); requestDraw(); };
+
   bindCanvasEvents();
   renderSidebar();
+  requestDraw();
+}
+
+async function finishPendingPathOrRegion() {
+  const st = store.get();
+  const pts = pendingPathPoints;
+  pendingPathPoints = [];
+  if (!st.doc) return;
+
+  if (st.activeTool === 'region' && pts.length >= 3) {
+    await commands.applyLocal('obj.add', {
+      object: {
+        id: `reg_${Date.now()}`,
+        type: 'polygon',
+        layerId: st.activeLayerId,
+        hidden: false,
+        locked: false,
+        points: pts,
+        smooth: st.regionSmooth,
+        fillColor: st.regionFillColor,
+        fillPatternRef: st.regionHatch === 'none' ? null : st.regionHatch,
+        fillOpacity: st.regionOpacity,
+        strokeColor: st.regionStrokeColor,
+        strokeWidth: st.regionStrokeWidth,
+        dash: [],
+        innerGlow: st.regionGlow,
+      },
+    });
+  } else if (st.activeTool === 'path' && pts.length >= 2) {
+    const preset = PATH_PRESETS.find((x) => x.id === st.pathPreset) || PATH_PRESETS[0];
+    await commands.applyLocal('obj.add', {
+      object: {
+        id: `pth_${Date.now()}`,
+        type: 'path',
+        layerId: st.activeLayerId,
+        hidden: false,
+        locked: false,
+        points: pts,
+        smooth: st.pathSmooth,
+        preset: st.pathPreset,
+        width: st.pathWidth,
+        taperStart: st.pathTaperStart,
+        taperEnd: st.pathTaperEnd,
+        strokeColor: st.pathColor,
+        outlineColor: st.pathOutlineColor || null,
+        outlineWidth: st.pathOutlineWidth || 0,
+        dash: preset.dash || [],
+        opacity: 1,
+      },
+    });
+  }
   requestDraw();
 }
 
@@ -581,12 +562,65 @@ function bindCanvasEvents() {
   const c = getCanvas();
   if (!c) return;
   let spaceDown = false;
-  window.onkeydown = (e) => {
-    if (e.code === 'Space' && !['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName)) spaceDown = true;
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); commands.undo(); }
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); commands.redo(); }
+
+  window.onkeydown = async (e) => {
+    const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
+    if (e.code === 'Space' && !typing) spaceDown = true;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); await performUndo(); return; }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); await performRedo(); return; }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+      e.preventDefault();
+      document.getElementById('btn-save')?.click();
+      return;
+    }
+    if (typing) return;
+
+    const st = store.get();
+    if (e.key === 'Enter' && pendingPathPoints.length) { e.preventDefault(); await finishPendingPathOrRegion(); return; }
+    if (e.key === 'Escape' && pendingPathPoints.length) { pendingPathPoints = []; requestDraw(); return; }
+
+    if ((e.key === 'Delete' || e.key === 'Backspace') && st.selectedIds.size) {
+      e.preventDefault();
+      await commands.applyLocal('obj.batchDelete', { ids: [...st.selectedIds] });
+      store.set({ selectedIds: new Set() });
+      renderSidebar();
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd' && st.selectedIds.size) {
+      e.preventDefault();
+      const clones = (st.doc?.objects || [])
+        .filter((o) => st.selectedIds.has(o.id))
+        .map((o) => ({
+          ...structuredClone(o),
+          id: `${o.type.slice(0, 3)}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          ...(o.x != null ? { x: o.x + 28, y: o.y + 28 } : {}),
+          ...(o.points ? { points: o.points.map((p) => ({ ...p, x: p.x + 28, y: p.y + 28 })) } : {}),
+        }));
+      if (clones.length) {
+        await commands.applyLocal('obj.batchAdd', { objects: clones });
+        store.set({ selectedIds: new Set(clones.map((x) => x.id)) });
+        renderSidebar();
+      }
+      return;
+    }
+    if (e.key === '[') {
+      store.set({ brushSize: Math.max(14, st.brushSize - 12), symbolSize: Math.max(24, st.symbolSize - 8) });
+      requestDraw();
+      return;
+    }
+    if (e.key === ']') {
+      store.set({ brushSize: Math.min(420, st.brushSize + 12), symbolSize: Math.min(260, st.symbolSize + 8) });
+      requestDraw();
+      return;
+    }
+
+    const tools = getToolsForMode(st.doc?.mode);
+    const match = tools.find((t) => t.key.toLowerCase() === e.key.toLowerCase());
+    if (match && !e.ctrlKey && !e.altKey) selectTool(match.id);
   };
   window.onkeyup = (e) => { if (e.code === 'Space') spaceDown = false; };
+
+  c.oncontextmenu = (e) => e.preventDefault();
 
   c.onwheel = (e) => {
     e.preventDefault();
@@ -602,7 +636,12 @@ function bindCanvasEvents() {
       panX: mx - (mx - st.panX) * ratio,
       panY: my - (my - st.panY) * ratio,
     });
+    updateHudReadout();
     requestDraw();
+  };
+
+  c.ondblclick = async () => {
+    if (pendingPathPoints.length) await finishPendingPathOrRegion();
   };
 
   c.onpointerdown = async (e) => {
@@ -617,35 +656,90 @@ function bindCanvasEvents() {
     }
 
     if (st.activeTool === 'select') {
+      if (st.selectedIds.size === 1) {
+        const selId = [...st.selectedIds][0];
+        const selObj = (st.doc.objects || []).find((o) => o.id === selId);
+        const h = selObj && hitHandle(pt, selObj, st.zoom);
+        if (h) {
+          if (h.type === 'vertex' && e.button === 2 && (selObj.points?.length || 0) > (selObj.type === 'polygon' ? 3 : 2)) {
+            const nextPts = selObj.points.filter((_, idx) => idx !== h.index);
+            await commands.applyLocal('obj.patch', { id: selObj.id, before: { points: structuredClone(selObj.points) }, after: { points: nextPts } });
+            return;
+          }
+          if (h.type === 'vertex') {
+            dragState = { kind: 'vertex', obj: selObj, index: h.index, origPoints: structuredClone(selObj.points) };
+            return;
+          }
+          if (h.type === 'midpoint') {
+            const orig = structuredClone(selObj.points);
+            selObj.points.splice(h.index, 0, { x: h.x, y: h.y });
+            dragState = { kind: 'vertex', obj: selObj, index: h.index, origPoints: orig };
+            requestDraw();
+            return;
+          }
+          if (h.type === 'rotate') {
+            dragState = { kind: 'rotate', obj: selObj, origRot: selObj.rotation || 0 };
+            return;
+          }
+          if (h.type === 'scale') {
+            const baseDist = Math.max(12, Math.hypot(pt.x - selObj.x, pt.y - selObj.y));
+            dragState = {
+              kind: 'scale',
+              obj: selObj,
+              baseDist,
+              origW: selObj.width || 80,
+              origH: selObj.height || 80,
+              origSize: selObj.size || 24,
+            };
+            return;
+          }
+        }
+      }
+
       const hit = renderer.hitTest(pt);
       if (hit) {
         const sel = e.shiftKey ? new Set(st.selectedIds) : new Set([hit.id]);
         if (e.shiftKey && st.selectedIds.has(hit.id)) sel.delete(hit.id);
         store.set({ selectedIds: sel });
-        dragState = { kind: 'move', obj: hit, sx: pt.x, sy: pt.y, ox: hit.x, oy: hit.y };
+        dragState = {
+          kind: 'move',
+          obj: hit,
+          sx: pt.x,
+          sy: pt.y,
+          ox: hit.x,
+          oy: hit.y,
+          origPoints: hit.points ? structuredClone(hit.points) : null,
+        };
         renderSidebar();
       } else {
         store.set({ selectedIds: new Set() });
         dragState = { kind: 'box', sx: pt.x, sy: pt.y, previewRect: { x: pt.x, y: pt.y, w: 0, h: 0 } };
+        renderSidebar();
       }
       requestDraw();
       return;
     }
 
-    if (st.activeTool === 'terrain') {
+    if (st.activeTool === 'mask' || st.activeTool === 'paint') {
       const tl = st.doc.layers.find((l) => l.kind === 'terrain');
       if (!tl) return;
+      const mode = st.activeTool === 'mask' ? st.maskOp : st.paintTarget;
       const stroke = {
         id: `st_${Date.now()}`,
         seed: Date.now() >>> 0,
-        mode: st.terrainMode,
-        terrain: st.terrainPreset,
+        mode: mode === 'river_carve' ? 'water' : mode,
+        brushShape: mode === 'river_carve' ? 'river_carve' : st.maskShape,
+        textureId: st.paintTextureId,
+        terrain: st.paintTextureId,
+        textureScale: st.textureScale,
+        blendMode: st.textureBlend,
         size: st.brushSize,
         opacity: st.brushOpacity,
         softness: st.brushSoftness,
         roughness: st.brushRoughness,
         points: [pt],
       };
+      chunks.beginUndoCapture(tl.id, mode === 'water_paint' ? ['water'] : mode === 'paint' ? ['paint'] : ['mask']);
       chunks.applyStroke(tl.id, stroke);
       dragState = { kind: 'terrain', layerId: tl.id, stroke };
       requestDraw();
@@ -654,32 +748,67 @@ function bindCanvasEvents() {
 
     if (st.activeTool === 'symbols') {
       const tl = st.doc.layers.find((l) => l.kind === 'terrain');
-      const accept = (x, y) => (!st.scatterLandOnly || !tl || chunks.isLandAt(tl.id, x, y));
+      const accept = (x, y) => {
+        if (!tl) return true;
+        if (st.scatterLandOnly) return chunks.isLandAt(tl.id, x, y);
+        return true;
+      };
       if (st.scatterMode) {
         const groupId = `grp_${Date.now()}`;
-        const items = scatterAt(pt, {
+        const existingPts = (st.doc.objects || []).filter((o) => o.type === 'symbol').map((o) => ({ x: o.x, y: o.y }));
+        const firstBatch = scatterAt(pt, {
           packId: st.activePackId,
           assetId: st.activeAssetId,
-          size: 72,
-          radius: 100,
+          size: st.symbolSize,
+          radius: 95,
           count: st.scatterDensity,
+          minSpacing: st.scatterSpacing,
           layerId: st.activeLayerId,
           groupId,
           width: st.doc.width,
           height: st.doc.height,
+          shadow: { on: st.symbolShadow, blur: 6, offsetX: 2, offsetY: 4, color: 'rgba(28,20,12,0.34)' },
+          existingPoints: existingPts,
         }, accept);
-        if (items.length) {
-          await commands.applyLocal('group.add', { group: { id: groupId, name: 'Dispersão', layerId: st.activeLayerId }, memberIds: [] });
-          for (const obj of items) await commands.applyLocal('obj.add', { object: obj });
+        dragState = {
+          kind: 'scatter-brush',
+          lastX: pt.x,
+          lastY: pt.y,
+          groupId,
+          accept,
+          placed: [...firstBatch],
+          existingPts,
+        };
+        for (const o of firstBatch) {
+          st.doc.objects.push(o);
+          existingPts.push({ x: o.x, y: o.y });
         }
+        renderer.setDocument(st.doc);
+        requestDraw();
       } else {
-        const def = images.getAssetDef(st.activePackId, st.activeAssetId);
-        const sz = def?.defaultSize || 88;
+        const sp = images.getSpriteSync(st.activePackId, st.activeAssetId);
+        const w = st.symbolSize;
+        const h = sp?.rect ? Math.round((w * sp.rect[3]) / Math.max(1, sp.rect[2])) : w;
         await commands.applyLocal('obj.add', {
           object: {
-            id: `sym_${Date.now()}`, type: 'symbol', layerId: st.activeLayerId, hidden: false, locked: false,
-            packId: st.activePackId, assetId: st.activeAssetId, x: snapped.x, y: snapped.y,
-            width: sz, height: sz, rotation: 0, flipX: false, flipY: false, opacity: 1, tintStrength: 0, blendMode: 'source-over',
+            id: `sym_${Date.now()}`,
+            type: 'symbol',
+            layerId: st.activeLayerId,
+            hidden: false,
+            locked: false,
+            packId: st.activePackId,
+            assetId: st.activeAssetId,
+            x: snapped.x,
+            y: snapped.y,
+            width: w,
+            height: h,
+            rotation: st.symbolRotation,
+            flipX: st.symbolFlipX,
+            flipY: false,
+            opacity: 1,
+            tintStrength: 0,
+            blendMode: 'source-over',
+            shadow: { on: st.symbolShadow, blur: 6, offsetX: 2, offsetY: 4, color: 'rgba(28,20,12,0.34)' },
           },
         });
       }
@@ -687,25 +816,73 @@ function bindCanvasEvents() {
     }
 
     if (st.activeTool === 'text') {
-      const label = prompt('Texto no mapa:', 'Nova Região');
-      if (!label) return;
-      await commands.applyLocal('obj.add', {
-        object: {
-          id: `txt_${Date.now()}`, type: 'text', layerId: st.activeLayerId, hidden: false, locked: false,
-          text: label, x: snapped.x, y: snapped.y, fontFamily: 'Georgia, serif', fontWeight: '500',
-          italic: false, size: 24, color: '#5b4933', outlineColor: 'rgba(227,211,174,0.7)', outlineWidth: 3, rotation: 0, curveRadius: 0,
-        },
-      });
+      const label = (st.textDraft || '').trim() || 'Nova Região';
+      const obj = {
+        id: `txt_${Date.now()}`,
+        type: 'text',
+        layerId: st.activeLayerId,
+        hidden: false,
+        locked: false,
+        text: label,
+        x: snapped.x,
+        y: snapped.y,
+        fontFamily: st.textFont,
+        fontWeight: st.textWeight,
+        italic: st.textItalic,
+        size: st.textSize,
+        color: st.textColor,
+        outlineColor: st.textOutlineColor,
+        outlineWidth: st.textOutlineWidth,
+        shadow: { on: st.textShadow, blur: 5, offsetX: 1, offsetY: 2, color: 'rgba(30,20,10,0.35)' },
+        letterSpacing: st.textSpacing,
+        lineHeight: 1.2,
+        align: 'center',
+        rotation: 0,
+        curveRadius: st.textCurve,
+        bannerStyle: st.textBanner,
+      };
+      await commands.applyLocal('obj.add', { object: obj });
+      store.set({ selectedIds: new Set([obj.id]) });
+      return;
+    }
+
+    if (st.activeTool === 'pin') {
+      const obj = {
+        id: `pin_${Date.now()}`,
+        type: 'pin',
+        layerId: st.activeLayerId,
+        hidden: false,
+        locked: false,
+        x: snapped.x,
+        y: snapped.y,
+        icon: st.pinIcon,
+        color: st.pinColor,
+        title: st.pinTitle,
+        notes: st.pinNotes,
+        exportInPng: st.pinExport,
+      };
+      await commands.applyLocal('obj.add', { object: obj });
+      store.set({ selectedIds: new Set([obj.id]) });
       return;
     }
 
     if (st.activeTool === 'path') {
-      dragState = { kind: 'path', points: [pt] };
+      if (st.pathMode === 'click') {
+        pendingPathPoints.push({ x: pt.x, y: pt.y });
+        requestDraw();
+      } else {
+        dragState = { kind: 'path-freehand', points: [pt] };
+      }
+      return;
+    }
+
+    if (st.activeTool === 'region') {
+      pendingPathPoints.push({ x: pt.x, y: pt.y });
+      requestDraw();
       return;
     }
 
     if (st.activeTool === 'wall') {
-      // Se clicar em uma parede existente com Porta/Janela, divide o segmento e insere o vão
       if (st.wallKind === 'door' || st.wallKind === 'secret' || st.wallKind === 'window') {
         const near = (st.doc.walls || []).find((w) => {
           const dx = w.x2 - w.x1, dy = w.y2 - w.y1, len2 = dx * dx + dy * dy || 1;
@@ -747,43 +924,91 @@ function bindCanvasEvents() {
     const st = store.get();
     if (!st.doc) return;
     const pt = screenToMap(e.clientX, e.clientY);
+    hoverPt = pt;
+    updateHudReadout();
+
     if (ws && ws.readyState === 1) {
       ws.send(JSON.stringify({ t: 'cursor', x: pt.x, y: pt.y, tool: st.activeTool, selection: [...st.selectedIds] }));
     }
-    if (!dragState) return;
+    if (!dragState) {
+      if (['mask', 'paint', 'symbols'].includes(st.activeTool) || pendingPathPoints.length) requestDraw();
+      return;
+    }
+
     if (dragState.kind === 'pan') {
       store.set({ panX: dragState.ox + (e.clientX - dragState.sx), panY: dragState.oy + (e.clientY - dragState.sy) });
-      requestDraw();
     } else if (dragState.kind === 'terrain') {
       const prev = dragState.stroke.points.at(-1);
       dragState.stroke.points.push(pt);
       chunks.applyStroke(dragState.layerId, { ...dragState.stroke, points: [prev, pt] });
-      requestDraw();
+    } else if (dragState.kind === 'scatter-brush') {
+      if (Math.hypot(pt.x - dragState.lastX, pt.y - dragState.lastY) >= 42) {
+        dragState.lastX = pt.x;
+        dragState.lastY = pt.y;
+        const more = scatterAt(pt, {
+          packId: st.activePackId,
+          assetId: st.activeAssetId,
+          size: st.symbolSize,
+          radius: 95,
+          count: Math.max(1, Math.round(st.scatterDensity * 0.7)),
+          minSpacing: st.scatterSpacing,
+          layerId: st.activeLayerId,
+          groupId: dragState.groupId,
+          width: st.doc.width,
+          height: st.doc.height,
+          shadow: { on: st.symbolShadow, blur: 6, offsetX: 2, offsetY: 4, color: 'rgba(28,20,12,0.34)' },
+          existingPoints: dragState.existingPts,
+        }, dragState.accept);
+        for (const o of more) {
+          st.doc.objects.push(o);
+          dragState.placed.push(o);
+          dragState.existingPts.push({ x: o.x, y: o.y });
+        }
+        renderer.setDocument(st.doc);
+      }
     } else if (dragState.kind === 'box') {
       dragState.previewRect = {
         x: Math.min(dragState.sx, pt.x), y: Math.min(dragState.sy, pt.y),
         w: Math.abs(pt.x - dragState.sx), h: Math.abs(pt.y - dragState.sy),
       };
-      requestDraw();
-    } else if (dragState.kind === 'move' && dragState.obj.x != null) {
-      dragState.obj.x = dragState.ox + (pt.x - dragState.sx);
-      dragState.obj.y = dragState.oy + (pt.y - dragState.sy);
-      requestDraw();
+    } else if (dragState.kind === 'move') {
+      const dx = pt.x - dragState.sx;
+      const dy = pt.y - dragState.sy;
+      if (dragState.origPoints) {
+        dragState.obj.points = dragState.origPoints.map((p) => ({ ...p, x: p.x + dx, y: p.y + dy }));
+      } else if (dragState.obj.x != null) {
+        dragState.obj.x = dragState.ox + dx;
+        dragState.obj.y = dragState.oy + dy;
+      }
+    } else if (dragState.kind === 'vertex') {
+      dragState.obj.points[dragState.index].x = pt.x;
+      dragState.obj.points[dragState.index].y = pt.y;
+    } else if (dragState.kind === 'rotate') {
+      const ang = (Math.atan2(pt.y - dragState.obj.y, pt.x - dragState.obj.x) * 180) / Math.PI + 90;
+      dragState.obj.rotation = Math.round(ang);
+    } else if (dragState.kind === 'scale') {
+      const curDist = Math.max(10, Math.hypot(pt.x - dragState.obj.x, pt.y - dragState.obj.y));
+      const f = Math.max(0.2, Math.min(5, curDist / dragState.baseDist));
+      if (dragState.obj.type === 'text') {
+        dragState.obj.size = Math.round(dragState.origSize * f);
+      } else {
+        dragState.obj.width = Math.round(dragState.origW * f);
+        dragState.obj.height = Math.round(dragState.origH * f);
+      }
     } else if (dragState.kind === 'wall') {
       const sn = snapPoint(pt.x, pt.y, st.doc.grid);
       dragState.previewLine = { x1: dragState.x1, y1: dragState.y1, x2: sn.x, y2: sn.y };
-      requestDraw();
     } else if (dragState.kind === 'room') {
       const sn = snapPoint(pt.x, pt.y, st.doc.grid);
       dragState.previewRect = {
         x: Math.min(dragState.sx, sn.x), y: Math.min(dragState.sy, sn.y),
         w: Math.abs(sn.x - dragState.sx), h: Math.abs(sn.y - dragState.sy),
       };
-      requestDraw();
-    } else if (dragState.kind === 'path') {
+    } else if (dragState.kind === 'path-freehand') {
       const prev = dragState.points.at(-1);
-      if (Math.hypot(pt.x - prev.x, pt.y - prev.y) > 12) dragState.points.push(pt);
+      if (Math.hypot(pt.x - prev.x, pt.y - prev.y) > 14) dragState.points.push(pt);
     }
+    requestDraw();
   };
 
   c.onpointerup = async () => {
@@ -793,14 +1018,40 @@ function bindCanvasEvents() {
     const st = store.get();
 
     if (d.kind === 'terrain') {
+      chunks.commitUndoCapture();
+      undoTimeline.push('terrain');
+      redoTimeline.length = 0;
       if (ws && ws.readyState === 1) ws.send(JSON.stringify({ t: 'op', opId: d.stroke.id, baseRev: commands.rev, kind: 'terrain.stroke', payload: d.stroke }));
       await flushDirtyTerrain();
+    } else if (d.kind === 'scatter-brush') {
+      const added = d.placed;
+      if (added.length) {
+        const idSet = new Set(added.map((x) => x.id));
+        st.doc.objects = st.doc.objects.filter((o) => !idSet.has(o.id));
+        await commands.applyLocal('obj.batchAdd', { objects: added });
+      }
     } else if (d.kind === 'box' && d.previewRect.w > 6) {
       const hits = renderer.queryBox(d.previewRect);
       store.set({ selectedIds: new Set(hits.map((h) => h.id)) });
       renderSidebar();
-    } else if (d.kind === 'move' && d.obj.x != null) {
-      await commands.applyLocal('obj.patch', { id: d.obj.id, before: { x: d.ox, y: d.oy }, after: { x: d.obj.x, y: d.obj.y } });
+    } else if (d.kind === 'move') {
+      if (d.origPoints) {
+        await commands.applyLocal('obj.patch', { id: d.obj.id, before: { points: d.origPoints }, after: { points: structuredClone(d.obj.points) } });
+      } else if (d.obj.x != null) {
+        await commands.applyLocal('obj.patch', { id: d.obj.id, before: { x: d.ox, y: d.oy }, after: { x: d.obj.x, y: d.obj.y } });
+      }
+    } else if (d.kind === 'vertex') {
+      await commands.applyLocal('obj.patch', { id: d.obj.id, before: { points: d.origPoints }, after: { points: structuredClone(d.obj.points) } });
+    } else if (d.kind === 'rotate') {
+      await commands.applyLocal('obj.patch', { id: d.obj.id, before: { rotation: d.origRot }, after: { rotation: d.obj.rotation } });
+      renderSidebar();
+    } else if (d.kind === 'scale') {
+      if (d.obj.type === 'text') {
+        await commands.applyLocal('obj.patch', { id: d.obj.id, before: { size: d.origSize }, after: { size: d.obj.size } });
+      } else {
+        await commands.applyLocal('obj.patch', { id: d.obj.id, before: { width: d.origW, height: d.origH }, after: { width: d.obj.width, height: d.obj.height } });
+      }
+      renderSidebar();
     } else if (d.kind === 'wall') {
       const l = d.previewLine;
       if (Math.hypot(l.x2 - l.x1, l.y2 - l.y1) >= 8) {
@@ -813,12 +1064,26 @@ function bindCanvasEvents() {
       const { floor, walls } = makeRoomFloorAndWalls({ ...d.previewRect, objectLayerId: ol.id, wallLayerId: wl.id, wallStyle: st.wallStyle });
       await commands.applyLocal('obj.add', { object: floor });
       for (const w of walls) await commands.applyLocal('wall.add', { wall: w });
-    } else if (d.kind === 'path' && d.points.length >= 2) {
+    } else if (d.kind === 'path-freehand' && d.points.length >= 2) {
+      const preset = PATH_PRESETS.find((x) => x.id === st.pathPreset) || PATH_PRESETS[0];
       await commands.applyLocal('obj.add', {
         object: {
-          id: `pth_${Date.now()}`, type: 'path', layerId: st.activeLayerId, hidden: false, locked: false,
-          points: d.points, smooth: true, preset: 'river', width: 8, taperStart: 0.3, taperEnd: 1.4,
-          strokeColor: '#638f9a', outlineColor: '#4a6b74', outlineWidth: 1.5, dash: [], opacity: 1,
+          id: `pth_${Date.now()}`,
+          type: 'path',
+          layerId: st.activeLayerId,
+          hidden: false,
+          locked: false,
+          points: d.points,
+          smooth: st.pathSmooth,
+          preset: st.pathPreset,
+          width: st.pathWidth,
+          taperStart: st.pathTaperStart,
+          taperEnd: st.pathTaperEnd,
+          strokeColor: st.pathColor,
+          outlineColor: st.pathOutlineColor || null,
+          outlineWidth: st.pathOutlineWidth || 0,
+          dash: preset.dash || [],
+          opacity: 1,
         },
       });
     }
@@ -839,7 +1104,7 @@ async function bootstrapAfterAuth(user) {
   } else if (maps.length) {
     await openMap(maps[0].id);
   } else {
-    const res = await api.createMap({ template: 'tavern' });
+    const res = await api.createMap({ template: 'eldara' });
     await openMap(res.meta.id);
   }
 }
