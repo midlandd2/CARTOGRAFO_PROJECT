@@ -1,0 +1,39 @@
+{
+  "id": "core-atlas",
+  "name": "Atlas Clássico + Alberon",
+  "version": "1.0.0",
+  "author": "Cartógrafo",
+  "license": "builtin",
+  "genre": "fantasy",
+  "kind": "atlas",
+  "assets": [
+    { "id": "mountain", "name": "Montanhas", "category": "natureza", "tags": ["montanha", "relevo"], "file": "mountain.png", "tintable": false, "defaultSize": 96 },
+    { "id": "snowmountain", "name": "Picos nevados", "category": "natureza", "tags": ["neve", "montanha"], "file": "snowmountain.png", "tintable": false, "defaultSize": 98 },
+    { "id": "hill", "name": "Colinas", "category": "natureza", "tags": ["colina", "relevo"], "file": "hill.png", "tintable": false, "defaultSize": 96 },
+    { "id": "forest", "name": "Floresta", "category": "natureza", "tags": ["arvore", "floresta"], "file": "forest.png", "tintable": false, "defaultSize": 84 },
+    { "id": "pine", "name": "Pinheiros", "category": "natureza", "tags": ["pinheiro", "floresta"], "file": "pine.png", "tintable": false, "defaultSize": 76 },
+    { "id": "dune", "name": "Dunas", "category": "natureza", "tags": ["deserto", "areia"], "file": "dune.png", "tintable": false, "defaultSize": 100 },
+    { "id": "castle", "name": "Cidade murada", "category": "lugares", "tags": ["cidade", "castelo"], "file": "castle.png", "tintable": false, "defaultSize": 100 },
+    { "id": "village", "name": "Vila", "category": "lugares", "tags": ["vila", "povoado"], "file": "village.png", "tintable": false, "defaultSize": 76 },
+    { "id": "ruin", "name": "Ruínas", "category": "lugares", "tags": ["ruina", "antigo"], "file": "ruin.png", "tintable": false, "defaultSize": 72 },
+
+    { "id": "ridge", "name": "Serra rochosa", "category": "natureza", "tags": ["serra", "rocha"], "file": "atlas-expansion.png", "rect": [19, 65, 301, 232], "tintable": false, "defaultSize": 104 },
+    { "id": "volcano", "name": "Vulcão", "category": "natureza", "tags": ["vulcao", "lava"], "file": "atlas-expansion.png", "rect": [327, 78, 302, 220], "tintable": false, "defaultSize": 104 },
+    { "id": "greenhills", "name": "Colinas verdes", "category": "natureza", "tags": ["colina", "verde"], "file": "atlas-expansion.png", "rect": [634, 101, 299, 200], "tintable": false, "defaultSize": 100 },
+    { "id": "glacier", "name": "Picos glaciais", "category": "natureza", "tags": ["gelo", "montanha"], "file": "atlas-expansion.png", "rect": [941, 67, 301, 235], "tintable": false, "defaultSize": 102 },
+    { "id": "oak", "name": "Carvalhos", "category": "natureza", "tags": ["carvalho", "bosque"], "file": "atlas-expansion.png", "rect": [12, 335, 303, 262], "tintable": false, "defaultSize": 88 },
+    { "id": "snowpine", "name": "Pinheiros nevados", "category": "natureza", "tags": ["pinheiro", "neve"], "file": "atlas-expansion.png", "rect": [321, 330, 305, 274], "tintable": false, "defaultSize": 86 },
+    { "id": "mangrove", "name": "Mangue", "category": "natureza", "tags": ["pantano", "mangue"], "file": "atlas-expansion.png", "rect": [628, 339, 308, 267], "tintable": false, "defaultSize": 88 },
+    { "id": "oasis", "name": "Oásis", "category": "natureza", "tags": ["deserto", "agua"], "file": "atlas-expansion.png", "rect": [959, 323, 285, 279], "tintable": false, "defaultSize": 88 },
+
+    { "id": "fortress", "name": "Fortaleza", "category": "lugares", "tags": ["forte", "muralha"], "file": "atlas-expansion.png", "rect": [20, 619, 298, 271], "tintable": false, "defaultSize": 102 },
+    { "id": "harbor", "name": "Vila portuária", "category": "lugares", "tags": ["porto", "navio"], "file": "atlas-expansion.png", "rect": [322, 638, 323, 256], "tintable": false, "defaultSize": 96 },
+    { "id": "temple", "name": "Templo em ruínas", "category": "lugares", "tags": ["templo", "ruina"], "file": "atlas-expansion.png", "rect": [647, 642, 298, 242], "tintable": false, "defaultSize": 92 },
+    { "id": "watchtower", "name": "Torre de vigia", "category": "lugares", "tags": ["torre", "vigia"], "file": "atlas-expansion.png", "rect": [1004, 618, 204, 279], "tintable": false, "defaultSize": 76 },
+
+    { "id": "whiteforest", "name": "Bosque de troncos brancos", "category": "alberon", "tags": ["alberon", "bosque"], "file": "atlas-expansion.png", "rect": [27, 908, 280, 303], "tintable": false, "defaultSize": 92 },
+    { "id": "burntforest", "name": "Floresta queimada", "category": "alberon", "tags": ["alberon", "queimada"], "file": "atlas-expansion.png", "rect": [338, 901, 269, 313], "tintable": false, "defaultSize": 92 },
+    { "id": "mountaincity", "name": "Vollodir · cidade na montanha", "category": "alberon", "tags": ["alberon", "cidade", "montanha"], "file": "atlas-expansion.png", "rect": [631, 897, 309, 329], "tintable": false, "defaultSize": 116 },
+    { "id": "arenacity", "name": "Pearis · cidade com arena", "category": "alberon", "tags": ["alberon", "cidade", "arena"], "file": "atlas-expansion.png", "rect": [946, 926, 299, 282], "tintable": false, "defaultSize": 112 }
+  ]
+}

@@ -1,0 +1,49 @@
+/* Cartógrafo 1.0 — Temas: "atelier" (padrão) e "noiteindigo" (alinhado ao OmniVTT 3.0) */
+:root,
+body.theme-atelier {
+  --bg-deep: #0e1110;
+  --bg-panel: #171c19;
+  --bg-elevated: #212824;
+  --bg-hover: #2a332d;
+  --border: #333e37;
+  --border-strong: #4a5a50;
+  --text: #eef1ea;
+  --text-muted: #9fa99c;
+  --accent: #d4a656;
+  --accent-2: #62b89a;
+  --danger: #e25f5f;
+  --ok: #5bc489;
+  --canvas-bg: #111513;
+  --shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  --font-ui: 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --font-display: 'Georgia', serif;
+  --font-mono: 'Cascadia Mono', 'Consolas', monospace;
+}
+
+/* Tokens exatos da marca Noite índigo do OmniVTT 3.0 (web/brand.css) */
+body.theme-noiteindigo {
+  --abyss: #08071c;
+  --night: #140f3d;
+  --indigo: #2a1f6b;
+  --portal: #6cf0d2;
+  --ember: #ffb547;
+  --mist: #ece8ff;
+  --haze: #b9b0e8;
+
+  --bg-deep: var(--abyss);
+  --bg-panel: var(--night);
+  --bg-elevated: #1d1654;
+  --bg-hover: var(--indigo);
+  --border: rgba(108, 240, 210, 0.20);
+  --border-strong: rgba(108, 240, 210, 0.44);
+  --text: var(--mist);
+  --text-muted: var(--haze);
+  --accent: var(--ember);
+  --accent-2: var(--portal);
+  --danger: #ff6b7a;
+  --ok: var(--portal);
+  --canvas-bg: #0b0924;
+  --shadow: 0 14px 36px rgba(4, 3, 18, 0.72);
+  --font-ui: 'Figtree', 'Segoe UI', system-ui, sans-serif;
+  --font-display: 'Unbounded', 'Segoe UI', sans-serif;
+}

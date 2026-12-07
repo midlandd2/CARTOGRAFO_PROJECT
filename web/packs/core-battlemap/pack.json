@@ -1,0 +1,23 @@
+{
+  "id": "core-battlemap",
+  "name": "Battlemap Fantasia Base",
+  "version": "1.0.0",
+  "author": "Cartógrafo",
+  "license": "builtin",
+  "genre": "fantasy",
+  "kind": "battlemap",
+  "assets": [
+    { "id": "table-round", "name": "Mesa redonda", "category": "moveis", "tags": ["taverna", "mesa"], "file": "table-round.svg", "tintable": true, "defaultSize": 78 },
+    { "id": "table-rect", "name": "Mesa longa", "category": "moveis", "tags": ["taverna", "mesa"], "file": "table-rect.svg", "tintable": true, "defaultSize": 110 },
+    { "id": "bed", "name": "Cama", "category": "moveis", "tags": ["quarto", "cama"], "file": "bed.svg", "tintable": true, "defaultSize": 80 },
+    { "id": "rug", "name": "Tapete ornamentado", "category": "moveis", "tags": ["tapete", "salao"], "file": "rug.svg", "tintable": true, "defaultSize": 140 },
+    { "id": "crate", "name": "Caixote", "category": "objetos", "tags": ["caixa", "deposito"], "file": "crate.svg", "tintable": true, "defaultSize": 48 },
+    { "id": "barrel", "name": "Barril", "category": "objetos", "tags": ["barril", "taverna"], "file": "barrel.svg", "tintable": true, "defaultSize": 44 },
+    { "id": "chest", "name": "Baú", "category": "objetos", "tags": ["bau", "tesouro"], "file": "chest.svg", "tintable": true, "defaultSize": 52 },
+    { "id": "campfire", "name": "Fogueira", "category": "iluminacao", "tags": ["fogo", "acampamento"], "file": "campfire.svg", "tintable": false, "defaultSize": 58 },
+    { "id": "pillar", "name": "Pilar de pedra", "category": "estrutura", "tags": ["pilar", "masmorra"], "file": "pillar.svg", "tintable": true, "defaultSize": 56 },
+    { "id": "stairs", "name": "Escada de pedra", "category": "estrutura", "tags": ["escada", "masmorra"], "file": "stairs.svg", "tintable": true, "defaultSize": 96 },
+    { "id": "boulder", "name": "Rocha", "category": "terreno", "tags": ["pedra", "cobertura"], "file": "boulder.svg", "tintable": true, "defaultSize": 72 },
+    { "id": "tree-topdown", "name": "Árvore vista de cima", "category": "terreno", "tags": ["arvore", "floresta"], "file": "tree-topdown.svg", "tintable": true, "defaultSize": 136 }
+  ]
+}

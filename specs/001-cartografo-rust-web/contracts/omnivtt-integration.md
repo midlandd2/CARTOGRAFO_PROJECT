@@ -480,3 +480,14 @@ Todas as mensagens devem validar `event.origin` (configurável via `--embed-orig
 - [ ] Verificar que a janela (`window`) bloqueia movimento mas permite visão, que a porta (`door`) abre/fecha pelo clique do jogador e que a porta secreta (`secret`) aparece apenas para o Mestre.
 - [ ] Confirmar que a visão dinâmica (`vision`) e o clima (`weather`) importados funcionam imediatamente na cena.
 - [ ] *(Se implementar o modo embutido)* Abrir o Cartógrafo dentro do OmniVTT, validar visual em **Noite índigo** e clicar *"Enviar para a Mesa"*, confirmando criação instantânea da cena via `postMessage`.
+
+
+---
+
+## 10. Alinhamento Verificado à Implementação Real do OmniVTT (`5a12fc5`)
+
+Conferido diretamente em `src/omniscene.rs`, `src/main.rs`, `web/js/omniscene.js`, `web/js/cartografo.js` e `docs/contracts/omniscene-v1.md`:
+
+- **Tema embutido:** o OmniVTT abre `?embed=omnivtt&theme=noiteindigo` (sem hífen) com `referrerpolicy="no-referrer"`. O Cartógrafo aceita tanto `noiteindigo` quanto `noite-indigo` e emite `cartografo:ready` imediatamente no boot (o OmniVTT aguarda até `10.000 ms`).
+- **Cabeçalhos UTF-8 (`X-Omni-Enc: uri`):** como cabeçalhos HTTP aceitam apenas ASCII no navegador, o proxy `POST ./api/omnivtt/push` do Cartógrafo envia `X-Omni-Enc: uri` com `X-Omni-Account`, `X-Omni-Password` e `X-Omni-Gm-Password` em percent-encoding UTF-8, compatível com `omniscene::header_text`.
+- **Validações estritas de `omniscene::build`:** o OmniVTT lê as dimensões reais nos bytes (`PNG IHDR`, `WebP VP8/VP8L/VP8X`, `JPEG SOFn`) exigindo `1..=8192 px`, limita `vision` e `weather` a objetos de até `1000` caracteres, rejeita segmentos `< 0.1` quadrado em `clean_wall` e aplica atraso de `600 ms` em falhas de autenticação.
