@@ -17,6 +17,8 @@ pub struct PackAsset {
     pub tintable: bool,
     #[serde(default = "default_size")]
     pub default_size: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ground_kind: Option<String>,
 }
 
 fn default_size() -> u32 {
@@ -160,6 +162,7 @@ pub fn upload_custom_asset(
         rect: None,
         tintable: ext == "svg",
         default_size: 96,
+        ground_kind: None,
     };
     manifest.assets.push(asset.clone());
     let tmp_mf = pack_dir.join("pack.json.tmp");
@@ -179,8 +182,9 @@ mod tests {
         let manifest = load_builtin_pack("core-atlas").unwrap();
         assert_eq!(manifest.assets.len(), 25);
         let ext = load_builtin_pack("atlas-extended").unwrap();
-        assert!(ext.assets.len() >= 26);
+        assert_eq!(ext.assets.len(), 39);
         assert!(ext.assets.iter().all(|a| a.tintable));
+        assert!(ext.assets.iter().any(|a| a.file == "sheet-settlements.png" && a.rect.is_some()));
         assert!(manifest
             .assets
             .iter()

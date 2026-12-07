@@ -13,9 +13,16 @@ export async function consolidateLegacyTerrain(doc, chunkStore, api) {
   const mctx = maskCanvas.getContext('2d');
   mctx.fillStyle = '#d7ceb0';
   for (const poly of islands) {
-    if (!poly.length) continue;
+    if (poly.length < 3) continue;
+    const startX = (poly[poly.length - 1].x + poly[0].x) / 2;
+    const startY = (poly[poly.length - 1].y + poly[0].y) / 2;
     mctx.beginPath();
-    poly.forEach((p, idx) => (idx === 0 ? mctx.moveTo(p.x, p.y) : mctx.lineTo(p.x, p.y)));
+    mctx.moveTo(startX, startY);
+    for (let i = 0; i < poly.length; i++) {
+      const curr = poly[i];
+      const next = poly[(i + 1) % poly.length];
+      mctx.quadraticCurveTo(curr.x, curr.y, (curr.x + next.x) / 2, (curr.y + next.y) / 2);
+    }
     mctx.closePath();
     mctx.fill();
   }

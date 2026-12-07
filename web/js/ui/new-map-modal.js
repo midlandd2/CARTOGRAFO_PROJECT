@@ -1,5 +1,6 @@
 import { api } from '../api.js';
 import { ATLAS_STYLES } from '../engine/textures.js';
+import { escHtml } from './escape.js';
 import {
   WORLD_ARCHETYPES,
   DEFAULT_WORLD_PARAMS,
@@ -393,7 +394,7 @@ export function openNewMapModal({ initialTab = 'atlas', chunks, onOpenMap }) {
         listEl.innerHTML = maps.map((m) => `
           <div class="layer-row">
             <div class="grow">
-              <strong>${m.name}</strong>
+              <strong>${escHtml(m.name)}</strong>
               <div style="font-size:11px;color:var(--text-muted)">${m.mode === 'battlemap' ? 'Battlemap' : 'Atlas'} · ${m.visibility} · rev ${m.revision}</div>
             </div>
             <button class="btn sm portal" data-open="${m.id}">Abrir</button>

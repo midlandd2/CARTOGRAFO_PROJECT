@@ -1,4 +1,5 @@
 import { api } from '../api.js';
+import { escHtml } from './escape.js';
 import { showToast } from './toast.js';
 
 export function openHistoryModal({ mapId, onRestored }) {
@@ -36,8 +37,8 @@ export function openHistoryModal({ mapId, onRestored }) {
       el.innerHTML = versions.map((v) => `
         <div class="layer-row">
           <div class="grow">
-            <strong>Rev ${v.rev} · ${v.name}</strong>
-            <div style="font-size:11px;color:var(--text-muted)">${v.objectCount} objetos · por ${v.authorName}</div>
+            <strong>Rev ${v.rev} · ${escHtml(v.name)}</strong>
+            <div style="font-size:11px;color:var(--text-muted)">${v.objectCount} objetos · por ${escHtml(v.authorName)}</div>
           </div>
           <button class="btn sm primary" data-restore="${v.rev}">Restaurar</button>
         </div>

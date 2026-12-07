@@ -1,6 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="none" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M36 22 L92 22 L92 64 C92 86 64 106 64 106 C64 106 36 86 36 64 Z" fill="#9c3329" stroke="#2d2218" stroke-width="2.8"/>
-      <path d="M64 24 L64 102 M38 56 L90 56" stroke="#e4c265" stroke-width="5"/>
-      <circle cx="64" cy="56" r="10" fill="#e4c265" stroke="#2d2218" stroke-width="2"/>
-      <path d="M32 22 L96 22" stroke="#2d2218" stroke-width="3.5"/>
-    </svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="none" stroke-linecap="round" stroke-linejoin="round"><defs><linearGradient id="gShield" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#b84232"/><stop offset="100%" stop-color="#6e2118"/></linearGradient>
+     <linearGradient id="gGold" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#f2d67c"/><stop offset="100%" stop-color="#b28228"/></linearGradient></defs><ellipse cx="64" cy="112" rx="34" ry="6" fill="rgba(40,29,19,0.22)"/>
+     <path d="M32 20 L96 20 L96 64 C96 89 64 110 64 110 C64 110 32 89 32 64 Z" fill="url(#gShield)" stroke="#281d13" stroke-width="3.2"/>
+     <path d="M38 26 L90 26 L90 63 C90 83 64 102 64 102 C64 102 38 83 38 63 Z" stroke="url(#gGold)" stroke-width="2.2"/>
+     <path d="M64 26 L64 102 M38 56 L90 56" stroke="url(#gGold)" stroke-width="5.5"/>
+     <circle cx="64" cy="56" r="11" fill="url(#gGold)" stroke="#281d13" stroke-width="2"/>
+     <path d="M64 49 L66.5 54 L72 54.5 L67.5 58 L69 63 L64 60 L59 63 L60.5 58 L56 54.5 L61.5 54 Z" fill="#6e2118"/></svg>

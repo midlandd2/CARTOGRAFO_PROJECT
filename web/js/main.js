@@ -6,14 +6,20 @@ import { consolidateLegacyTerrain } from './state/v1-import.js';
 import { TerrainChunkStore } from './engine/terrain-chunks.js';
 import { MapRenderer, PackImageCache, hitHandle } from './engine/renderer.js';
 import { snapPoint } from './engine/grid-frame.js';
+import { clampPoint, isInsideMap } from './engine/geometry.js';
 import { scatterAt } from './tools/scatter.js';
+import { sampleStampsAlongPath } from './tools/stamp-path.js';
+import { canPlaceOnTerrain } from './tools/water-guard.js';
+import { applyAutoGroundFootprint } from './tools/auto-ground.js';
 import { makeWallSegment, makeRoomFloorAndWalls, splitWallWithOpening } from './tools/wall-tool.js';
 import { openOmnivttModal } from './ui/omnivtt-modal.js';
 import { openProjectsModal } from './ui/projects-modal.js';
 import { openNewMapModal } from './ui/new-map-modal.js';
+import { openCropRegionModal } from './ui/crop-region-modal.js';
 import { openHistoryModal } from './ui/history-modal.js';
 import { openExportModal } from './ui/export-modal.js';
 import { renderSidebarTab, PATH_PRESETS } from './ui/sidebar-panels.js';
+import { escHtml, escAttr } from './ui/escape.js';
 import { showToast } from './ui/toast.js';
 
 const { embed, theme } = detectEmbedConfig(location.search);
@@ -75,6 +81,11 @@ function getToolsForMode(mode) {
       { id: 'room', icon: '▢', label: 'Sala', key: 'Q' },
       { id: 'light', icon: '💡', label: 'Luz', key: 'L' }
     );
+  } else {
+    base.push(
+      { id: 'ruler', icon: '📏', label: 'Régua', key: 'G' },
+      { id: 'crop', icon: '✂', label: 'Recortar', key: 'K' }
+    );
   }
   base.push({ id: 'pan', icon: '✋', label: 'Vista', key: 'H' });
   return base;
@@ -128,8 +139,11 @@ function getBrushCursorForState(st) {
     };
   }
   if (st.activeTool === 'symbols') {
-    if (st.scatterMode) {
+    if (st.symbolStampMode === 'scatter') {
       return { kind: 'ring', x: hoverPt.x, y: hoverPt.y, radius: 95, color: '#ffb547' };
+    }
+    if (st.symbolStampMode === 'path') {
+      return { kind: 'ring', x: hoverPt.x, y: hoverPt.y, radius: 14, color: '#a3e635' };
     }
     return {
       kind: 'symbol',
@@ -140,6 +154,10 @@ function getBrushCursorForState(st) {
       size: st.symbolSize,
       rotation: st.symbolRotation,
       flipX: st.symbolFlipX,
+      tint: st.symbolTint,
+      tintStrength: st.symbolTintStrength,
+      groundBlend: st.symbolGroundBlend,
+      baseFeather: st.symbolBaseFeather,
     };
   }
   return null;
@@ -173,8 +191,14 @@ function drawCanvas() {
   const previewPath = pendingPathPoints.length
     ? {
         kind: st.activeTool === 'region' ? 'region' : 'path',
-        points: hoverPt ? [...pendingPathPoints, hoverPt] : pendingPathPoints,
+        points: hoverPt ? [...pendingPathPoints, clampPoint(hoverPt, st.doc)] : pendingPathPoints,
       }
+    : dragState?.kind === 'stamp-path'
+      ? { kind: 'stamp-path', points: dragState.points }
+      : null;
+
+  const rulerPreviewPts = st.activeTool === 'ruler' && st.rulerPoints?.length
+    ? (hoverPt && isInsideMap(hoverPt, st.doc) ? [...st.rulerPoints, hoverPt] : st.rulerPoints)
     : null;
 
   renderer.render(ctx, st.doc, {
@@ -187,9 +211,11 @@ function drawCanvas() {
     zoom: st.zoom,
     brushCursor: getBrushCursorForState(st),
     previewPath,
+    rulerPoints: rulerPreviewPts,
+    cropRect: dragState?.kind === 'crop' ? dragState.previewRect : st.cropRect,
   });
 
-  if (dragState?.previewRect) {
+  if (dragState?.previewRect && dragState.kind !== 'crop') {
     const r = dragState.previewRect;
     ctx.strokeStyle = '#6cf0d2';
     ctx.lineWidth = 2 / st.zoom;
@@ -267,8 +293,10 @@ async function openMap(mapId) {
       isOwner: data.isOwner,
       activeLayerId: objLayer?.id || 'main',
       selectedIds: new Set(),
-      activePackId: data.document.mode === 'battlemap' ? 'core-battlemap' : 'core-atlas',
-      activeAssetId: data.document.mode === 'battlemap' ? 'table-round' : 'mountain',
+      rulerPoints: [],
+      cropRect: null,
+      activePackId: data.document.mode === 'battlemap' ? 'core-battlemap' : 'atlas-extended',
+      activeAssetId: data.document.mode === 'battlemap' ? 'table-round' : 'imperial-capital',
     });
     commands.load(data.document, data.meta.revision);
     renderUI();
@@ -302,6 +330,8 @@ function connectWs(mapId) {
         commands.rev = m.rev || commands.rev;
         requestDraw();
       } else if (m.t === 'doc.reset') {
+        undoTimeline.length = 0;
+        redoTimeline.length = 0;
         commands.load(m.document, m.rev);
         showToast(m.reason || 'Documento sincronizado.');
       }
@@ -374,7 +404,7 @@ function renderSidebar() {
 
 function selectTool(toolId) {
   pendingPathPoints = [];
-  store.set({ activeTool: toolId });
+  store.set({ activeTool: toolId, cropRect: null });
   document.querySelectorAll('[data-tool]').forEach((x) => x.classList.toggle('active', x.dataset.tool === toolId));
   sidebarTab = 'tools';
   document.querySelectorAll('[data-tab]').forEach((x) => x.classList.toggle('active', x.dataset.tab === 'tools'));
@@ -402,7 +432,7 @@ function renderUI() {
       const pl = root.querySelector('#prof-list');
       if (info.profiles?.length) {
         pl.innerHTML = `<div class="section-title"><span>Perfis existentes</span></div>` + info.profiles.map((p) =>
-          `<button type="button" class="btn" data-pid="${p.id}">Entrar como ${p.name}</button>`
+          `<button type="button" class="btn" data-pid="${escAttr(p.id)}">Entrar como ${escHtml(p.name)}</button>`
         ).join('');
         pl.querySelectorAll('[data-pid]').forEach((b) => {
           b.onclick = async () => {
@@ -429,7 +459,7 @@ function renderUI() {
   root.innerHTML = `
     <header class="topbar">
       <div class="brand">🧭 Cartógrafo <small>1.0</small></div>
-      <input class="map-title-input" id="map-name-inp" value="${st.doc?.name || ''}" placeholder="Nome do mapa">
+      <input class="map-title-input" id="map-name-inp" value="${escAttr(st.doc?.name || '')}" placeholder="Nome do mapa">
       <button type="button" class="btn primary" id="btn-new-atlas">✨ Novo Atlas</button>
       <button type="button" class="btn" id="btn-projects">📁 Projetos</button>
       <button type="button" class="btn" id="btn-history">🕒 Histórico</button>
@@ -442,7 +472,7 @@ function renderUI() {
     </header>
     <div class="workspace">
       <aside class="toolbar">
-        ${tools.map((t) => `<button type="button" class="tool-btn ${st.activeTool === t.id ? 'active' : ''}" data-tool="${t.id}" title="${t.label} (${t.key})">${t.icon}<span>${t.label}</span></button>`).join('')}
+        ${tools.map((t) => `<button type="button" class="tool-btn ${st.activeTool === t.id ? 'active' : ''}" data-tool="${escAttr(t.id)}" title="${escAttr(t.label)} (${t.key})">${t.icon}<span>${escHtml(t.label)}</span></button>`).join('')}
       </aside>
       <main class="viewport-wrap">
         <canvas id="map-canvas"></canvas>
@@ -484,7 +514,10 @@ function renderUI() {
   root.querySelector('#map-name-inp').onchange = (e) => commands.applyLocal('doc.meta', { name: e.target.value });
   root.querySelector('#btn-new-atlas').onclick = () => openNewMapModal({ initialTab: 'atlas', chunks, onOpenMap: openMap });
   root.querySelector('#btn-projects').onclick = () => openProjectsModal({ chunks, onOpenMap: openMap });
-  root.querySelector('#btn-history').onclick = () => st.doc && openHistoryModal({ mapId: st.doc.id, onRestored: (d, r) => commands.load(d, r) });
+  root.querySelector('#btn-history').onclick = () => st.doc && openHistoryModal({
+    mapId: st.doc.id,
+    onRestored: async () => await openMap(store.get().doc.id),
+  });
   root.querySelector('#btn-undo').onclick = () => performUndo();
   root.querySelector('#btn-redo').onclick = () => performRedo();
   root.querySelector('#btn-save').onclick = async () => {
@@ -509,7 +542,14 @@ function renderUI() {
 
 async function finishPendingPathOrRegion() {
   const st = store.get();
-  const pts = pendingPathPoints;
+  // Remove pontos consecutivos idênticos ou quase colados (<4px) típicos de duplo-clique
+  const pts = [];
+  for (const p of pendingPathPoints) {
+    const prev = pts[pts.length - 1];
+    if (!prev || Math.hypot(p.x - prev.x, p.y - prev.y) >= 4) {
+      pts.push(clampPoint(p, st.doc));
+    }
+  }
   pendingPathPoints = [];
   if (!st.doc) return;
 
@@ -577,7 +617,11 @@ function bindCanvasEvents() {
 
     const st = store.get();
     if (e.key === 'Enter' && pendingPathPoints.length) { e.preventDefault(); await finishPendingPathOrRegion(); return; }
-    if (e.key === 'Escape' && pendingPathPoints.length) { pendingPathPoints = []; requestDraw(); return; }
+    if (e.key === 'Escape') {
+      if (pendingPathPoints.length) { pendingPathPoints = []; requestDraw(); }
+      if (st.activeTool === 'ruler' && st.rulerPoints?.length) { store.set({ rulerPoints: [] }); renderSidebar(); requestDraw(); }
+      return;
+    }
 
     if ((e.key === 'Delete' || e.key === 'Backspace') && st.selectedIds.size) {
       e.preventDefault();
@@ -593,8 +637,8 @@ function bindCanvasEvents() {
         .map((o) => ({
           ...structuredClone(o),
           id: `${o.type.slice(0, 3)}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-          ...(o.x != null ? { x: o.x + 28, y: o.y + 28 } : {}),
-          ...(o.points ? { points: o.points.map((p) => ({ ...p, x: p.x + 28, y: p.y + 28 })) } : {}),
+          ...(o.x != null ? { x: Math.min(st.doc.width, o.x + 28), y: Math.min(st.doc.height, o.y + 28) } : {}),
+          ...(o.points ? { points: o.points.map((p) => ({ ...p, x: Math.min(st.doc.width, p.x + 28), y: Math.min(st.doc.height, p.y + 28) })) } : {}),
         }));
       if (clones.length) {
         await commands.applyLocal('obj.batchAdd', { objects: clones });
@@ -648,10 +692,34 @@ function bindCanvasEvents() {
     const st = store.get();
     if (!st.doc) return;
     const pt = screenToMap(e.clientX, e.clientY);
-    const snapped = snapPoint(pt.x, pt.y, st.doc.grid);
+    const clampedPt = clampPoint(pt, st.doc);
+    const snapped = clampPoint(snapPoint(pt.x, pt.y, st.doc.grid), st.doc);
+
+    c.setPointerCapture?.(e.pointerId);
 
     if (st.activeTool === 'pan' || spaceDown || e.button === 1) {
       dragState = { kind: 'pan', sx: e.clientX, sy: e.clientY, ox: st.panX, oy: st.panY };
+      return;
+    }
+
+    if (st.activeTool === 'ruler') {
+      if (e.button === 2) {
+        store.set({ rulerPoints: [] });
+        renderSidebar();
+        requestDraw();
+        return;
+      }
+      if (!isInsideMap(pt, st.doc)) { showToast('Clique dentro da área do mapa.'); return; }
+      const nextPts = [...(st.rulerPoints || []), snapped];
+      store.set({ rulerPoints: nextPts });
+      renderSidebar();
+      requestDraw();
+      return;
+    }
+
+    if (st.activeTool === 'crop') {
+      if (!isInsideMap(pt, st.doc)) { showToast('Arraste dentro da área do mapa.'); return; }
+      dragState = { kind: 'crop', sx: clampedPt.x, sy: clampedPt.y, previewRect: { x: clampedPt.x, y: clampedPt.y, w: 0, h: 0 } };
       return;
     }
 
@@ -713,7 +781,7 @@ function bindCanvasEvents() {
         renderSidebar();
       } else {
         store.set({ selectedIds: new Set() });
-        dragState = { kind: 'box', sx: pt.x, sy: pt.y, previewRect: { x: pt.x, y: pt.y, w: 0, h: 0 } };
+        dragState = { kind: 'box', sx: clampedPt.x, sy: clampedPt.y, previewRect: { x: clampedPt.x, y: clampedPt.y, w: 0, h: 0 } };
         renderSidebar();
       }
       requestDraw();
@@ -737,7 +805,7 @@ function bindCanvasEvents() {
         opacity: st.brushOpacity,
         softness: st.brushSoftness,
         roughness: st.brushRoughness,
-        points: [pt],
+        points: [clampedPt],
       };
       chunks.beginUndoCapture(tl.id, mode === 'water_paint' ? ['water'] : mode === 'paint' ? ['paint'] : ['mask']);
       chunks.applyStroke(tl.id, stroke);
@@ -747,16 +815,25 @@ function bindCanvasEvents() {
     }
 
     if (st.activeTool === 'symbols') {
+      if (!isInsideMap(pt, st.doc)) { showToast('Carimbos só podem ser colocados dentro do mapa.'); return; }
       const tl = st.doc.layers.find((l) => l.kind === 'terrain');
-      const accept = (x, y) => {
-        if (!tl) return true;
-        if (st.scatterLandOnly) return chunks.isLandAt(tl.id, x, y);
-        return true;
-      };
-      if (st.scatterMode) {
-        const groupId = `grp_${Date.now()}`;
+      const def = images.getAssetDef(st.activePackId, st.activeAssetId);
+      const isWaterObj = def?.groundKind === 'water';
+      const accept = (x, y) => canPlaceOnTerrain(st.doc, chunks, tl?.id, x, y, {
+        landOnly: !isWaterObj && st.scatterLandOnly,
+        waterOnly: isWaterObj && st.scatterWaterOnly,
+        protectRivers: !isWaterObj && st.protectRivers,
+      });
+
+      if (st.symbolStampMode === 'path') {
+        dragState = { kind: 'stamp-path', points: [clampedPt], accept, def };
+        requestDraw();
+        return;
+      }
+
+      if (st.symbolStampMode === 'scatter') {
         const existingPts = (st.doc.objects || []).filter((o) => o.type === 'symbol').map((o) => ({ x: o.x, y: o.y }));
-        const firstBatch = scatterAt(pt, {
+        const firstBatch = scatterAt(clampedPt, {
           packId: st.activePackId,
           assetId: st.activeAssetId,
           size: st.symbolSize,
@@ -764,31 +841,34 @@ function bindCanvasEvents() {
           count: st.scatterDensity,
           minSpacing: st.scatterSpacing,
           layerId: st.activeLayerId,
-          groupId,
+          groupId: null,
           width: st.doc.width,
           height: st.doc.height,
+          tint: st.symbolTintStrength > 0 ? st.symbolTint : null,
+          tintStrength: st.symbolTintStrength,
           shadow: { on: st.symbolShadow, blur: 6, offsetX: 2, offsetY: 4, color: 'rgba(28,20,12,0.34)' },
           existingPoints: existingPts,
         }, accept);
-        dragState = {
-          kind: 'scatter-brush',
-          lastX: pt.x,
-          lastY: pt.y,
-          groupId,
-          accept,
-          placed: [...firstBatch],
-          existingPts,
-        };
         for (const o of firstBatch) {
+          o.groundBlend = st.symbolGroundBlend;
+          o.contactShadow = st.symbolContactShadow;
+          o.baseFeather = st.symbolBaseFeather;
           st.doc.objects.push(o);
           existingPts.push({ x: o.x, y: o.y });
         }
+        dragState = { kind: 'scatter-brush', lastX: clampedPt.x, lastY: clampedPt.y, accept, placed: [...firstBatch], existingPts, def };
         renderer.setDocument(st.doc);
         requestDraw();
       } else {
         const sp = images.getSpriteSync(st.activePackId, st.activeAssetId);
         const w = st.symbolSize;
         const h = sp?.rect ? Math.round((w * sp.rect[3]) / Math.max(1, sp.rect[2])) : w;
+        if (st.autoGround && tl && def?.groundKind && def.groundKind !== 'none') {
+          chunks.beginUndoCapture(tl.id, [def.groundKind === 'water' ? 'water' : 'paint']);
+          applyAutoGroundFootprint(chunks, tl.id, snapped.x, snapped.y, w, def.groundKind);
+          chunks.commitUndoCapture();
+          await flushDirtyTerrain();
+        }
         await commands.applyLocal('obj.add', {
           object: {
             id: `sym_${Date.now()}`,
@@ -806,7 +886,11 @@ function bindCanvasEvents() {
             flipX: st.symbolFlipX,
             flipY: false,
             opacity: 1,
-            tintStrength: 0,
+            ...(st.symbolTintStrength > 0 ? { tint: st.symbolTint } : {}),
+            tintStrength: st.symbolTintStrength,
+            groundBlend: st.symbolGroundBlend,
+            contactShadow: st.symbolContactShadow,
+            baseFeather: st.symbolBaseFeather,
             blendMode: 'source-over',
             shadow: { on: st.symbolShadow, blur: 6, offsetX: 2, offsetY: 4, color: 'rgba(28,20,12,0.34)' },
           },
@@ -816,6 +900,7 @@ function bindCanvasEvents() {
     }
 
     if (st.activeTool === 'text') {
+      if (!isInsideMap(pt, st.doc)) { showToast('Posicione textos dentro da área do mapa.'); return; }
       const label = (st.textDraft || '').trim() || 'Nova Região';
       const obj = {
         id: `txt_${Date.now()}`,
@@ -847,6 +932,7 @@ function bindCanvasEvents() {
     }
 
     if (st.activeTool === 'pin') {
+      if (!isInsideMap(pt, st.doc)) { showToast('Posicione pins dentro da área do mapa.'); return; }
       const obj = {
         id: `pin_${Date.now()}`,
         type: 'pin',
@@ -868,21 +954,27 @@ function bindCanvasEvents() {
 
     if (st.activeTool === 'path') {
       if (st.pathMode === 'click') {
-        pendingPathPoints.push({ x: pt.x, y: pt.y });
+        if (e.detail >= 2) return;
+        if (!isInsideMap(pt, st.doc)) { showToast('Clique dentro do mapa.'); return; }
+        pendingPathPoints.push({ x: clampedPt.x, y: clampedPt.y });
         requestDraw();
       } else {
-        dragState = { kind: 'path-freehand', points: [pt] };
+        if (!isInsideMap(pt, st.doc)) { showToast('Trace caminhos dentro do mapa.'); return; }
+        dragState = { kind: 'path-freehand', points: [clampedPt] };
       }
       return;
     }
 
     if (st.activeTool === 'region') {
-      pendingPathPoints.push({ x: pt.x, y: pt.y });
+      if (e.detail >= 2) return;
+      if (!isInsideMap(pt, st.doc)) { showToast('Clique dentro do mapa.'); return; }
+      pendingPathPoints.push({ x: clampedPt.x, y: clampedPt.y });
       requestDraw();
       return;
     }
 
     if (st.activeTool === 'wall') {
+      if (!isInsideMap(pt, st.doc)) { showToast('Desenhe paredes dentro do mapa.'); return; }
       if (st.wallKind === 'door' || st.wallKind === 'secret' || st.wallKind === 'window') {
         const near = (st.doc.walls || []).find((w) => {
           const dx = w.x2 - w.x1, dy = w.y2 - w.y1, len2 = dx * dx + dy * dy || 1;
@@ -905,11 +997,13 @@ function bindCanvasEvents() {
     }
 
     if (st.activeTool === 'room') {
+      if (!isInsideMap(pt, st.doc)) { showToast('Crie salas dentro do mapa.'); return; }
       dragState = { kind: 'room', sx: snapped.x, sy: snapped.y, previewRect: { x: snapped.x, y: snapped.y, w: 0, h: 0 } };
       return;
     }
 
     if (st.activeTool === 'light') {
+      if (!isInsideMap(pt, st.doc)) { showToast('Posicione luzes dentro do mapa.'); return; }
       const ll = st.doc.layers.find((l) => l.kind === 'lighting') || st.doc.layers[0];
       await commands.applyLocal('light.add', {
         light: {
@@ -924,14 +1018,15 @@ function bindCanvasEvents() {
     const st = store.get();
     if (!st.doc) return;
     const pt = screenToMap(e.clientX, e.clientY);
+    const clampedPt = clampPoint(pt, st.doc);
     hoverPt = pt;
     updateHudReadout();
 
     if (ws && ws.readyState === 1) {
-      ws.send(JSON.stringify({ t: 'cursor', x: pt.x, y: pt.y, tool: st.activeTool, selection: [...st.selectedIds] }));
+      ws.send(JSON.stringify({ t: 'cursor', x: clampedPt.x, y: clampedPt.y, tool: st.activeTool, selection: [...st.selectedIds] }));
     }
     if (!dragState) {
-      if (['mask', 'paint', 'symbols'].includes(st.activeTool) || pendingPathPoints.length) requestDraw();
+      if (['mask', 'paint', 'symbols', 'ruler'].includes(st.activeTool) || pendingPathPoints.length) requestDraw();
       return;
     }
 
@@ -939,13 +1034,16 @@ function bindCanvasEvents() {
       store.set({ panX: dragState.ox + (e.clientX - dragState.sx), panY: dragState.oy + (e.clientY - dragState.sy) });
     } else if (dragState.kind === 'terrain') {
       const prev = dragState.stroke.points.at(-1);
-      dragState.stroke.points.push(pt);
-      chunks.applyStroke(dragState.layerId, { ...dragState.stroke, points: [prev, pt] });
+      dragState.stroke.points.push(clampedPt);
+      chunks.applyStroke(dragState.layerId, { ...dragState.stroke, points: [prev, clampedPt] });
+    } else if (dragState.kind === 'stamp-path') {
+      const prev = dragState.points.at(-1);
+      if (Math.hypot(clampedPt.x - prev.x, clampedPt.y - prev.y) > 10) dragState.points.push(clampedPt);
     } else if (dragState.kind === 'scatter-brush') {
-      if (Math.hypot(pt.x - dragState.lastX, pt.y - dragState.lastY) >= 42) {
-        dragState.lastX = pt.x;
-        dragState.lastY = pt.y;
-        const more = scatterAt(pt, {
+      if (Math.hypot(clampedPt.x - dragState.lastX, clampedPt.y - dragState.lastY) >= 42) {
+        dragState.lastX = clampedPt.x;
+        dragState.lastY = clampedPt.y;
+        const more = scatterAt(clampedPt, {
           packId: st.activePackId,
           assetId: st.activeAssetId,
           size: st.symbolSize,
@@ -953,36 +1051,42 @@ function bindCanvasEvents() {
           count: Math.max(1, Math.round(st.scatterDensity * 0.7)),
           minSpacing: st.scatterSpacing,
           layerId: st.activeLayerId,
-          groupId: dragState.groupId,
+          groupId: null,
           width: st.doc.width,
           height: st.doc.height,
+          tint: st.symbolTintStrength > 0 ? st.symbolTint : null,
+          tintStrength: st.symbolTintStrength,
           shadow: { on: st.symbolShadow, blur: 6, offsetX: 2, offsetY: 4, color: 'rgba(28,20,12,0.34)' },
           existingPoints: dragState.existingPts,
         }, dragState.accept);
         for (const o of more) {
+          o.groundBlend = st.symbolGroundBlend;
+          o.contactShadow = st.symbolContactShadow;
+          o.baseFeather = st.symbolBaseFeather;
           st.doc.objects.push(o);
           dragState.placed.push(o);
           dragState.existingPts.push({ x: o.x, y: o.y });
         }
         renderer.setDocument(st.doc);
       }
-    } else if (dragState.kind === 'box') {
+    } else if (dragState.kind === 'box' || dragState.kind === 'crop') {
       dragState.previewRect = {
-        x: Math.min(dragState.sx, pt.x), y: Math.min(dragState.sy, pt.y),
-        w: Math.abs(pt.x - dragState.sx), h: Math.abs(pt.y - dragState.sy),
+        x: Math.min(dragState.sx, clampedPt.x), y: Math.min(dragState.sy, clampedPt.y),
+        w: Math.abs(clampedPt.x - dragState.sx), h: Math.abs(clampedPt.y - dragState.sy),
       };
     } else if (dragState.kind === 'move') {
       const dx = pt.x - dragState.sx;
       const dy = pt.y - dragState.sy;
       if (dragState.origPoints) {
-        dragState.obj.points = dragState.origPoints.map((p) => ({ ...p, x: p.x + dx, y: p.y + dy }));
+        dragState.obj.points = dragState.origPoints.map((p) => clampPoint({ x: p.x + dx, y: p.y + dy }, st.doc));
       } else if (dragState.obj.x != null) {
-        dragState.obj.x = dragState.ox + dx;
-        dragState.obj.y = dragState.oy + dy;
+        const clamped = clampPoint({ x: dragState.ox + dx, y: dragState.oy + dy }, st.doc);
+        dragState.obj.x = clamped.x;
+        dragState.obj.y = clamped.y;
       }
     } else if (dragState.kind === 'vertex') {
-      dragState.obj.points[dragState.index].x = pt.x;
-      dragState.obj.points[dragState.index].y = pt.y;
+      dragState.obj.points[dragState.index].x = clampedPt.x;
+      dragState.obj.points[dragState.index].y = clampedPt.y;
     } else if (dragState.kind === 'rotate') {
       const ang = (Math.atan2(pt.y - dragState.obj.y, pt.x - dragState.obj.x) * 180) / Math.PI + 90;
       dragState.obj.rotation = Math.round(ang);
@@ -996,22 +1100,23 @@ function bindCanvasEvents() {
         dragState.obj.height = Math.round(dragState.origH * f);
       }
     } else if (dragState.kind === 'wall') {
-      const sn = snapPoint(pt.x, pt.y, st.doc.grid);
+      const sn = clampPoint(snapPoint(pt.x, pt.y, st.doc.grid), st.doc);
       dragState.previewLine = { x1: dragState.x1, y1: dragState.y1, x2: sn.x, y2: sn.y };
     } else if (dragState.kind === 'room') {
-      const sn = snapPoint(pt.x, pt.y, st.doc.grid);
+      const sn = clampPoint(snapPoint(pt.x, pt.y, st.doc.grid), st.doc);
       dragState.previewRect = {
         x: Math.min(dragState.sx, sn.x), y: Math.min(dragState.sy, sn.y),
         w: Math.abs(sn.x - dragState.sx), h: Math.abs(sn.y - dragState.sy),
       };
     } else if (dragState.kind === 'path-freehand') {
       const prev = dragState.points.at(-1);
-      if (Math.hypot(pt.x - prev.x, pt.y - prev.y) > 14) dragState.points.push(pt);
+      if (Math.hypot(clampedPt.x - prev.x, clampedPt.y - prev.y) > 14) dragState.points.push(clampedPt);
     }
     requestDraw();
   };
 
-  c.onpointerup = async () => {
+  const endDrag = async (e) => {
+    try { if (e?.pointerId != null) c.releasePointerCapture?.(e.pointerId); } catch { /* ignore */ }
     if (!dragState) return;
     const d = dragState;
     dragState = null;
@@ -1028,8 +1133,54 @@ function bindCanvasEvents() {
       if (added.length) {
         const idSet = new Set(added.map((x) => x.id));
         st.doc.objects = st.doc.objects.filter((o) => !idSet.has(o.id));
+        const tl = st.doc.layers.find((l) => l.kind === 'terrain');
+        if (st.autoGround && tl && d.def?.groundKind && d.def.groundKind !== 'none') {
+          chunks.beginUndoCapture(tl.id, [d.def.groundKind === 'water' ? 'water' : 'paint']);
+          for (const o of added) applyAutoGroundFootprint(chunks, tl.id, o.x, o.y, o.width, d.def.groundKind);
+          chunks.commitUndoCapture();
+          await flushDirtyTerrain();
+        }
         await commands.applyLocal('obj.batchAdd', { objects: added });
       }
+    } else if (d.kind === 'stamp-path' && d.points.length >= 2) {
+      const sp = images.getSpriteSync(st.activePackId, st.activeAssetId);
+      const aspect = sp?.rect ? sp.rect[3] / Math.max(1, sp.rect[2]) : 1;
+      const items = sampleStampsAlongPath(d.points, {
+        packId: st.activePackId,
+        assetId: st.activeAssetId,
+        size: st.symbolSize,
+        spacing: st.stampPathSpacing,
+        alignToPath: st.stampPathAlign,
+        baseRotation: st.symbolRotation,
+        jitter: st.stampPathJitter,
+        tint: st.symbolTintStrength > 0 ? st.symbolTint : null,
+        tintStrength: st.symbolTintStrength,
+        groundBlend: st.symbolGroundBlend,
+        contactShadow: st.symbolContactShadow,
+        baseFeather: st.symbolBaseFeather,
+        shadow: { on: st.symbolShadow, blur: 6, offsetX: 2, offsetY: 4, color: 'rgba(28,20,12,0.34)' },
+        layerId: st.activeLayerId,
+        width: st.doc.width,
+        height: st.doc.height,
+      }, d.accept);
+      if (items.length) {
+        const tl = st.doc.layers.find((l) => l.kind === 'terrain');
+        for (const o of items) o.height = Math.round(o.width * aspect);
+        if (st.autoGround && tl && d.def?.groundKind && d.def.groundKind !== 'none') {
+          chunks.beginUndoCapture(tl.id, [d.def.groundKind === 'water' ? 'water' : 'paint']);
+          for (const o of items) applyAutoGroundFootprint(chunks, tl.id, o.x, o.y, o.width, d.def.groundKind);
+          chunks.commitUndoCapture();
+          await flushDirtyTerrain();
+        }
+        await commands.applyLocal('obj.batchAdd', { objects: items });
+      }
+    } else if (d.kind === 'crop' && d.previewRect.w >= 48 && d.previewRect.h >= 48) {
+      openCropRegionModal({
+        doc: st.doc,
+        cropRect: d.previewRect,
+        chunks,
+        onOpenMap: openMap,
+      });
     } else if (d.kind === 'box' && d.previewRect.w > 6) {
       const hits = renderer.queryBox(d.previewRect);
       store.set({ selectedIds: new Set(hits.map((h) => h.id)) });
@@ -1089,6 +1240,9 @@ function bindCanvasEvents() {
     }
     requestDraw();
   };
+
+  c.onpointerup = endDrag;
+  c.onpointercancel = endDrag;
 }
 
 async function bootstrapAfterAuth(user) {

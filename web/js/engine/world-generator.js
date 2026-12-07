@@ -1,6 +1,7 @@
 import { fbm2D, ridged2D, warpedFbm2D } from './noise.js';
-import { mulberry32, hashString } from './prng.js';
+import { mulberry32 } from './prng.js';
 import { getAtlasStyle, getTextureCanvas, resolveTextureId } from './textures.js';
+import { distanceToSegment } from './geometry.js';
 
 export const WORLD_ARCHETYPES = [
   { id: 'continent', name: 'Continente Clássico', desc: 'Grande massa continental central com baías e ilhas costeiras.' },
@@ -275,7 +276,54 @@ function generateRiversFromField(grid, gw, gh, width, height, seed, maxRivers = 
   return rivers;
 }
 
-function generateSymbolsAndLabels(grid, gw, gh, width, height, params, layerId) {
+function findDeepestSeaLabelPos(grid, gw, gh, width, height) {
+  let bestCell = null;
+  let bestScore = -1;
+  const minX = Math.floor(gw * 0.12);
+  const maxX = Math.ceil(gw * 0.88);
+  const minY = Math.floor(gh * 0.14);
+  const maxY = Math.ceil(gh * 0.86);
+
+  for (let y = minY; y < maxY; y += 3) {
+    for (let x = minX; x < maxX; x += 3) {
+      const c = grid[y * gw + x];
+      if (c.isLand || c.elevation > -0.08) continue;
+      // Verifica distância mínima aproximada até a terra em anéis
+      let minLandDist = 999;
+      for (let ry = Math.max(0, y - 16); ry <= Math.min(gh - 1, y + 16); ry += 2) {
+        for (let rx = Math.max(0, x - 16); rx <= Math.min(gw - 1, x + 16); rx += 2) {
+          if (grid[ry * gw + rx].isLand) {
+            const d = Math.hypot(rx - x, ry - y);
+            if (d < minLandDist) minLandDist = d;
+          }
+        }
+      }
+      const score = Math.min(minLandDist, 16) + Math.min(0.4, -c.elevation) * 8;
+      if (score > bestScore) {
+        bestScore = score;
+        bestCell = { x, y };
+      }
+    }
+  }
+  if (!bestCell) return null;
+  return {
+    x: Math.round(((bestCell.x + 0.5) / gw) * width),
+    y: Math.round(((bestCell.y + 0.5) / gh) * height),
+  };
+}
+
+function isNearAnyRiver(rivers, x, y, pad = 22) {
+  const pt = { x, y };
+  for (const r of rivers) {
+    const pts = r.points || [];
+    for (let i = 0; i < pts.length - 1; i++) {
+      if (distanceToSegment(pt, pts[i], pts[i + 1]) <= pad) return true;
+    }
+  }
+  return false;
+}
+
+function generateSymbolsAndLabels(grid, gw, gh, width, height, params, layerId, rivers = []) {
   const seed = Number(params.seed) || 14920;
   const rng = mulberry32(seed + 8821);
   const objects = [];
@@ -287,15 +335,16 @@ function generateSymbolsAndLabels(grid, gw, gh, width, height, params, layerId) 
     return grid[gy * gw + gx];
   };
 
-  const canPlace = (x, y, minDist) => {
+  const canPlace = (x, y, minDist, allowWater = false) => {
+    if (!allowWater && rivers.length && isNearAnyRiver(rivers, x, y, 22)) return false;
     for (const o of occupied) {
       if (Math.hypot(o.x - x, o.y - y) < Math.max(minDist, o.r)) return false;
     }
     return true;
   };
 
-  const pushSym = (packId, assetId, x, y, size, minDist) => {
-    if (!canPlace(x, y, minDist)) return false;
+  const pushSym = (packId, assetId, x, y, size, minDist, allowWater = false) => {
+    if (!canPlace(x, y, minDist, allowWater)) return false;
     occupied.push({ x, y, r: minDist });
     objects.push({
       id: `gen_${objects.length}_${Math.floor(rng() * 1e6)}`,
@@ -314,6 +363,9 @@ function generateSymbolsAndLabels(grid, gw, gh, width, height, params, layerId) 
       flipY: false,
       opacity: 1,
       tintStrength: 0,
+      groundBlend: 0.38,
+      contactShadow: 0.55,
+      baseFeather: 0.25,
       blendMode: 'source-over',
       shadow: { on: true, blur: 6, offsetX: 2, offsetY: 4, color: 'rgba(28,20,12,0.34)' },
     });
@@ -381,7 +433,7 @@ function generateSymbolsAndLabels(grid, gw, gh, width, height, params, layerId) 
       const wx = 140 + rng() * (width - 280);
       const wy = 140 + rng() * (height - 280);
       const c = cellAt(wx, wy);
-      if (c.elevation < -0.14 && pushSym('atlas-extended', 'sailing-ship', wx, wy, 78, 120)) break;
+      if (c.elevation < -0.14 && pushSym('atlas-extended', 'sailing-ship', wx, wy, 82, 120, true)) break;
     }
   }
 
@@ -391,13 +443,11 @@ function generateSymbolsAndLabels(grid, gw, gh, width, height, params, layerId) 
     const mainName = names[Math.abs(seed) % names.length];
     const seaName = seas[Math.abs(seed + 3) % seas.length];
 
-    // Encontra centróide aproximado de terra e de mar
-    let lx = 0, ly = 0, lc = 0, sx = 0, sy = 0, sc = 0;
+    let lx = 0, ly = 0, lc = 0;
     for (let y = 0; y < gh; y += 2) {
       for (let x = 0; x < gw; x += 2) {
         const c = grid[y * gw + x];
         if (c.isLand) { lx += x; ly += y; lc++; }
-        else if (c.elevation < -0.15) { sx += x; sy += y; sc++; }
       }
     }
     if (lc > 10) {
@@ -426,7 +476,8 @@ function generateSymbolsAndLabels(grid, gw, gh, width, height, params, layerId) 
         bannerStyle: 'none',
       });
     }
-    if (sc > 10) {
+    const seaPos = findDeepestSeaLabelPos(grid, gw, gh, width, height);
+    if (seaPos) {
       objects.push({
         id: `lbl_sea_${seed}`,
         type: 'text',
@@ -434,8 +485,8 @@ function generateSymbolsAndLabels(grid, gw, gh, width, height, params, layerId) 
         hidden: false,
         locked: false,
         text: seaName,
-        x: Math.round(((sx / sc) / gw) * width),
-        y: Math.round(((sy / sc) / gh) * height),
+        x: seaPos.x,
+        y: seaPos.y,
         fontFamily: "'Cormorant Garamond', Georgia, serif",
         fontWeight: '600',
         italic: true,
@@ -474,7 +525,7 @@ export function generateWorldData(width, height, params = {}, layerId = 'main', 
 
   const rivers = p.autoRivers ? generateRiversFromField(grid, gw, gh, width, height, seed, 6) : [];
   for (const r of rivers) r.layerId = layerId;
-  const symAndLabels = generateSymbolsAndLabels(grid, gw, gh, width, height, p, layerId);
+  const symAndLabels = generateSymbolsAndLabels(grid, gw, gh, width, height, p, layerId, rivers);
   const objects = [...rivers, ...symAndLabels];
 
   if (typeof document === 'undefined') {

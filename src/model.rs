@@ -377,6 +377,12 @@ pub enum MapObject {
         blend_mode: String,
         #[serde(default)]
         shadow: ShadowConfig,
+        #[serde(default = "default_ground_blend")]
+        ground_blend: f64,
+        #[serde(default = "default_contact_shadow")]
+        contact_shadow: f64,
+        #[serde(default = "default_base_feather")]
+        base_feather: f64,
     },
     #[serde(rename_all = "camelCase")]
     Path {
@@ -495,6 +501,9 @@ pub enum MapObject {
 fn default_one() -> f64 { 1.0 }
 fn default_half() -> f64 { 0.5 }
 fn default_two() -> f64 { 2.0 }
+fn default_ground_blend() -> f64 { 0.38 }
+fn default_contact_shadow() -> f64 { 0.55 }
+fn default_base_feather() -> f64 { 0.25 }
 fn default_line_height() -> f64 { 1.2 }
 fn default_true() -> bool { true }
 fn default_blend() -> String { "source-over".into() }
@@ -586,6 +595,9 @@ impl MapObject {
             tint_strength: 0.0,
             blend_mode: "source-over".into(),
             shadow: ShadowConfig::default(),
+            ground_blend: 0.38,
+            contact_shadow: 0.55,
+            base_feather: 0.25,
         }
     }
     pub fn sample_text(id: &str, layer_id: &str, text: &str, x: f64, y: f64) -> Self {
@@ -758,11 +770,33 @@ pub fn validate_document(doc: &MapDocument) -> Result<(), String> {
         }
     }
 
+    let min_x = -(doc.width as f64) * 0.25;
+    let max_x = (doc.width as f64) * 1.25;
+    let min_y = -(doc.height as f64) * 0.25;
+    let max_y = (doc.height as f64) * 1.25;
+    let check_xy = |x: f64, y: f64| -> Result<(), String> {
+        if !x.is_finite() || !y.is_finite() || x < min_x || x > max_x || y < min_y || y > max_y {
+            return Err("Coordenadas fora dos limites do mapa ou inválidas.".into());
+        }
+        Ok(())
+    };
+
     let mut obj_ids = HashSet::new();
     for o in &doc.objects {
         validate_safe_id(o.id())?;
         if !obj_ids.insert(o.id()) {
             return Err("IDs de objetos duplicados.".into());
+        }
+        match o {
+            MapObject::Symbol { x, y, .. } | MapObject::Text { x, y, .. } | MapObject::Pin { x, y, .. } => {
+                check_xy(*x, *y)?;
+            }
+            MapObject::Path { points, .. } => {
+                for p in points { check_xy(p.x, p.y)?; }
+            }
+            MapObject::Polygon { points, .. } => {
+                for p in points { check_xy(p.x, p.y)?; }
+            }
         }
         if !layer_kinds.contains_key(o.layer_id()) {
             return Err("Objeto aponta para camada inexistente.".into());
@@ -781,6 +815,8 @@ pub fn validate_document(doc: &MapDocument) -> Result<(), String> {
     let mut wall_ids = HashSet::new();
     for w in &doc.walls {
         validate_safe_id(&w.id)?;
+        check_xy(w.x1, w.y1)?;
+        check_xy(w.x2, w.y2)?;
         if !wall_ids.insert(w.id.as_str()) {
             return Err("IDs de paredes duplicados.".into());
         }
@@ -792,6 +828,7 @@ pub fn validate_document(doc: &MapDocument) -> Result<(), String> {
     let mut light_ids = HashSet::new();
     for lt in &doc.lights {
         validate_safe_id(&lt.id)?;
+        check_xy(lt.x, lt.y)?;
         if !light_ids.insert(lt.id.as_str()) {
             return Err("IDs de luzes duplicados.".into());
         }
@@ -1144,6 +1181,10 @@ mod tests {
         doc.layers.push(Layer::objects("l2", "Topo"));
         doc.objects.push(MapObject::sample_symbol("o1", "l2", Some("g1")));
         assert!(validate_document(&doc).is_err());
+
+        let mut doc2 = create_blank("m2".into(), "Limites".into(), MapMode::Atlas, 1600, 1000);
+        doc2.objects.push(MapObject::sample_text("t_bad", "main", "Fora", 5000.0, 200.0));
+        assert!(validate_document(&doc2).is_err());
     }
 
     #[test]

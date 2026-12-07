@@ -1,9 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="none" stroke-linecap="round" stroke-linejoin="round">
-      <circle cx="64" cy="26" r="8" stroke="#2d2218" stroke-width="4" fill="none"/>
-      <line x1="64" y1="34" x2="64" y2="100" stroke="#626973" stroke-width="6"/>
-      <line x1="64" y1="34" x2="64" y2="100" stroke="#2d2218" stroke-width="2"/>
-      <line x1="42" y1="46" x2="86" y2="46" stroke="#2d2218" stroke-width="5"/>
-      <path d="M28 74 C36 102 92 102 100 74" stroke="#2d2218" stroke-width="5" fill="none"/>
-      <polygon points="24,78 28,66 36,74" fill="#626973" stroke="#2d2218" stroke-width="2"/>
-      <polygon points="104,78 100,66 92,74" fill="#626973" stroke="#2d2218" stroke-width="2"/>
-    </svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="none" stroke-linecap="round" stroke-linejoin="round"><defs><linearGradient id="gIron" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#7c858f"/><stop offset="100%" stop-color="#454b54"/></linearGradient></defs><ellipse cx="64" cy="108" rx="36" ry="7" fill="rgba(26,40,48,0.25)"/>
+     <circle cx="64" cy="24" r="9" stroke="#281d13" stroke-width="5" fill="none"/>
+     <circle cx="64" cy="24" r="9" stroke="url(#gIron)" stroke-width="2.5" fill="none"/>
+     <path d="M60 33 L68 33 L70 98 L64 106 L58 98 Z" fill="url(#gIron)" stroke="#281d13" stroke-width="2.4"/>
+     <rect x="40" y="42" width="48" height="8" rx="3" fill="#7d5836" stroke="#281d13" stroke-width="2.2"/>
+     <path d="M24 72 C34 104 94 104 104 72" stroke="#281d13" stroke-width="7"/>
+     <path d="M24 72 C34 104 94 104 104 72" stroke="url(#gIron)" stroke-width="3.4"/>
+     <polygon points="18,78 25,62 35,73" fill="url(#gIron)" stroke="#281d13" stroke-width="2"/>
+     <polygon points="110,78 103,62 93,73" fill="url(#gIron)" stroke="#281d13" stroke-width="2"/>
+     <path d="M18 104 C40 99 88 109 112 103" stroke="#d8eff5" stroke-width="2.2"/></svg>

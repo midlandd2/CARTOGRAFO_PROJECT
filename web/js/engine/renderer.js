@@ -4,6 +4,8 @@ import { drawGrid, drawFrameAndCompass } from './grid-frame.js';
 import { drawLightingLayer } from './lighting.js';
 import { getTextureCanvas, getHatchPattern } from './textures.js';
 import { fbm2D } from './noise.js';
+import { distanceToPolyline, pointInPolygon, pointInRotatedBox } from './geometry.js';
+import { computeTravelMetrics } from '../tools/ruler.js';
 
 const OCEANS = {
   teal: '#7fa1a8',
@@ -108,7 +110,7 @@ export class PackImageCache {
   constructor() {
     this.cache = new Map();
     this.packs = new Map();
-    this.tintedCache = new Map();
+    this.groundedCache = new Map();
   }
 
   setPacks(packList) {
@@ -128,7 +130,7 @@ export class PackImageCache {
     if (!this.cache.has(url)) {
       const p = new Promise((resolve) => {
         const im = new Image();
-        im.onload = () => resolve(im);
+        im.onload = () => { p._img = im; resolve(im); };
         im.onerror = () => resolve(null);
         im.src = url;
       });
@@ -141,39 +143,76 @@ export class PackImageCache {
     const def = this.getAssetDef(packId, assetId);
     if (!def) return null;
     const url = `./api/packs/${encodeURIComponent(packId)}/assets/${def.file}`;
-    const entry = this.cache.get(url);
-    if (!entry) {
-      this.loadImage(url).then((im) => {
-        entry && (entry._img = im);
+    const hadEntry = this.cache.has(url);
+    const entry = this.loadImage(url);
+    if (entry._img) {
+      return { image: entry._img, rect: def.rect || [0, 0, entry._img.width, entry._img.height], def };
+    }
+    if (!hadEntry || !entry._cbAttached) {
+      entry._cbAttached = true;
+      entry.then((im) => {
         if (im && onReady) onReady();
       });
-      return null;
     }
-    if (entry._img) return { image: entry._img, rect: def.rect || [0, 0, entry._img.width, entry._img.height], def };
-    entry.then((im) => {
-      entry._img = im;
-      if (im && onReady) onReady();
-    });
     return null;
   }
 
-  getTintedCanvas(packId, assetId, sp, tint, strength) {
-    if (!tint || !strength || strength <= 0.01) return null;
-    const key = `${packId}|${assetId}|${tint}|${Math.round(strength * 20)}`;
-    if (this.tintedCache.has(key)) return this.tintedCache.get(key);
+  getGroundedSprite(packId, assetId, sp, { tint, tintStrength = 0, groundRgb = null, groundBlend = 0, baseFeather = 0 }) {
+    const hasTint = tint && tintStrength > 0.01;
+    const hasGround = groundRgb && groundBlend > 0.01;
+    const hasFeather = baseFeather > 0.01;
+    if (!hasTint && !hasGround && !hasFeather) return null;
+
+    const qr = groundRgb ? (Math.round(groundRgb[0] / 16) * 16) : 0;
+    const qg = groundRgb ? (Math.round(groundRgb[1] / 16) * 16) : 0;
+    const qb = groundRgb ? (Math.round(groundRgb[2] / 16) * 16) : 0;
+    const key = [
+      packId, assetId,
+      hasTint ? `${tint}:${Math.round(tintStrength * 20)}` : '',
+      hasGround ? `${qr},${qg},${qb}:${Math.round(groundBlend * 12)}` : '',
+      hasFeather ? Math.round(baseFeather * 10) : 0,
+    ].join('|');
+
+    if (this.groundedCache.has(key)) return this.groundedCache.get(key);
     const [rx, ry, rw, rh] = sp.rect;
     const c = document.createElement('canvas');
     c.width = Math.max(1, rw);
     c.height = Math.max(1, rh);
     const g = c.getContext('2d');
     g.drawImage(sp.image, rx, ry, rw, rh, 0, 0, rw, rh);
-    g.globalCompositeOperation = 'source-atop';
-    g.globalAlpha = Math.max(0, Math.min(0.85, strength));
-    g.fillStyle = tint;
-    g.fillRect(0, 0, rw, rh);
+
+    if (hasTint) {
+      g.globalCompositeOperation = 'source-atop';
+      g.globalAlpha = Math.max(0, Math.min(0.85, tintStrength));
+      g.fillStyle = tint;
+      g.fillRect(0, 0, rw, rh);
+    }
+
+    if (hasGround) {
+      g.globalCompositeOperation = 'source-atop';
+      const strength = Math.max(0, Math.min(0.7, groundBlend * 0.85));
+      const grad = g.createLinearGradient(0, rh * 0.38, 0, rh);
+      grad.addColorStop(0, `rgba(${qr},${qg},${qb},0)`);
+      grad.addColorStop(1, `rgba(${qr},${qg},${qb},${strength})`);
+      g.globalAlpha = 1;
+      g.fillStyle = grad;
+      g.fillRect(0, 0, rw, rh);
+    }
+
+    if (hasFeather) {
+      const fStart = rh * (1 - Math.min(0.18, baseFeather * 0.14));
+      g.globalCompositeOperation = 'destination-out';
+      const fGrad = g.createLinearGradient(0, fStart, 0, rh);
+      fGrad.addColorStop(0, 'rgba(0,0,0,0)');
+      fGrad.addColorStop(1, 'rgba(0,0,0,0.75)');
+      g.globalAlpha = 1;
+      g.fillStyle = fGrad;
+      g.fillRect(0, fStart, rw, rh - fStart);
+    }
+
     g.globalCompositeOperation = 'source-over';
-    if (this.tintedCache.size > 160) this.tintedCache.clear();
-    this.tintedCache.set(key, c);
+    if (this.groundedCache.size > 300) this.groundedCache.clear();
+    this.groundedCache.set(key, c);
     return c;
   }
 }
@@ -303,6 +342,21 @@ export class MapRenderer {
     }
   }
 
+  _preciseHit(pt, obj) {
+    if (!obj) return false;
+    if (obj.type === 'symbol' || obj.type === 'text') {
+      const b = objectBounds(obj);
+      return pointInRotatedBox(pt, obj.x, obj.y, b.w, b.h, obj.rotation || 0);
+    }
+    if (obj.type === 'path') {
+      return distanceToPolyline(pt, obj.points) <= Math.max(11, (obj.width || 6) * 0.65 + 6);
+    }
+    if (obj.type === 'polygon') {
+      return pointInPolygon(pt, obj.points);
+    }
+    return true;
+  }
+
   hitTest(pt) {
     if (!this.doc) return null;
     const layerMap = new Map(this.doc.layers.map((l, i) => [l.id, { l, rank: i }]));
@@ -310,12 +364,16 @@ export class MapRenderer {
       .queryPoint(pt.x, pt.y)
       .filter((item) => {
         const linfo = layerMap.get(item.obj.layerId);
-        return linfo && linfo.l.visible && !linfo.l.locked && !item.obj.hidden && !item.obj.locked;
+        return linfo && linfo.l.visible && !linfo.l.locked && !item.obj.hidden && !item.obj.locked && this._preciseHit(pt, item.obj);
       })
       .sort((a, b) => {
         const ra = layerMap.get(a.obj.layerId)?.rank ?? 0;
         const rb = layerMap.get(b.obj.layerId)?.rank ?? 0;
         if (rb !== ra) return rb - ra;
+        // Prioriza objetos sobre polígonos/caminhos de chão quando na mesma camada
+        const prio = (o) => (o.type === 'pin' ? 4 : o.type === 'text' ? 3 : o.type === 'symbol' ? 2 : o.type === 'path' ? 1 : 0);
+        const pa = prio(a.obj), pb = prio(b.obj);
+        if (pb !== pa) return pb - pa;
         return (b.obj.y || 0) - (a.obj.y || 0);
       });
     return hits[0]?.obj || null;
@@ -346,10 +404,18 @@ export class MapRenderer {
       zoom = 1,
       brushCursor = null,
       previewPath = null,
+      rulerPoints = null,
+      cropRect = null,
     } = opts;
 
+    const terrainLayer = (doc.layers || []).find((l) => l.kind === 'terrain');
+
     ctx.save();
-    // 1. Fundo base
+    // 1. Recorte estrito nos limites do mapa para nenhum asset vazar para fora da borda
+    ctx.beginPath();
+    ctx.rect(0, 0, doc.width, doc.height);
+    ctx.clip();
+
     const bg = doc.background || {};
     ctx.fillStyle = bg.kind === 'color' && bg.color ? bg.color : (OCEANS[bg.preset] || '#7fa1a8');
     ctx.fillRect(0, 0, doc.width, doc.height);
@@ -375,11 +441,11 @@ export class MapRenderer {
             else top.push(o);
           }
           symbols.sort((a, b) => (a.y + (a.height || 64) * 0.42) - (b.y + (b.height || 64) * 0.42));
-          for (const o of ground) this.drawObject(ctx, o);
-          for (const o of symbols) this.drawObject(ctx, o);
-          for (const o of top) this.drawObject(ctx, o);
+          for (const o of ground) this.drawObject(ctx, o, doc, terrainLayer);
+          for (const o of symbols) this.drawObject(ctx, o, doc, terrainLayer);
+          for (const o of top) this.drawObject(ctx, o, doc, terrainLayer);
         } else {
-          for (const o of list) this.drawObject(ctx, o);
+          for (const o of list) this.drawObject(ctx, o, doc, terrainLayer);
         }
       } else if (layer.kind === 'walls') {
         this.drawWallsLayer(ctx, doc, layer, showHiddenWallsOverlay);
@@ -399,7 +465,7 @@ export class MapRenderer {
       }
     }
 
-    // 3. Filtros de pós-processamento cartográfico (Atlas)
+    // 3. Pós-processamento cartográfico (Atlas)
     if (doc.mode === 'atlas') {
       this.drawAtlasFinishingPass(ctx, doc);
     }
@@ -407,12 +473,14 @@ export class MapRenderer {
     // 4. Grade & Moldura
     if (showGrid) drawGrid(ctx, doc.width, doc.height, doc.grid);
     if (!opts.omitFrame) drawFrameAndCompass(ctx, doc);
+    ctx.restore();
 
-    // 5. Seleção, Alças, Prévia de Pincel e Cursores (nunca na exportação)
+    // 5. Seleção, Alças, Régua, Recorte Regional e Cursores (nunca na exportação)
     if (!opts.isExport) {
+      ctx.save();
       if (previewPath?.points?.length >= 2) {
         ctx.save();
-        ctx.strokeStyle = previewPath.kind === 'region' ? '#ffb547' : '#6cf0d2';
+        ctx.strokeStyle = previewPath.kind === 'region' ? '#ffb547' : previewPath.kind === 'stamp-path' ? '#a3e635' : '#6cf0d2';
         ctx.lineWidth = Math.max(2, 3 / zoom);
         ctx.setLineDash([7 / zoom, 5 / zoom]);
         ctx.beginPath();
@@ -426,13 +494,31 @@ export class MapRenderer {
         ctx.restore();
       }
 
+      if (rulerPoints?.length) {
+        this.drawRulerOverlay(ctx, rulerPoints, doc.grid, zoom, doc.width, doc.height);
+      }
+
+      if (cropRect && cropRect.w > 4 && cropRect.h > 4) {
+        ctx.save();
+        ctx.fillStyle = 'rgba(6, 8, 14, 0.56)';
+        ctx.fillRect(0, 0, doc.width, cropRect.y);
+        ctx.fillRect(0, cropRect.y + cropRect.h, doc.width, doc.height - (cropRect.y + cropRect.h));
+        ctx.fillRect(0, cropRect.y, cropRect.x, cropRect.h);
+        ctx.fillRect(cropRect.x + cropRect.w, cropRect.y, doc.width - (cropRect.x + cropRect.w), cropRect.h);
+        ctx.strokeStyle = '#ffb547';
+        ctx.lineWidth = 2.5 / zoom;
+        ctx.setLineDash([8 / zoom, 4 / zoom]);
+        ctx.strokeRect(cropRect.x, cropRect.y, cropRect.w, cropRect.h);
+        ctx.restore();
+      }
+
       const selectedList = (doc.objects || []).filter((o) => selectedIds.has(o.id));
       for (const obj of selectedList) {
         this.drawSelectionGizmo(ctx, obj, zoom, selectedList.length === 1);
       }
 
       if (brushCursor) {
-        this.drawBrushCursor(ctx, brushCursor, zoom);
+        this.drawBrushCursor(ctx, brushCursor, doc, terrainLayer, zoom);
       }
 
       for (const c of cursors) {
@@ -446,6 +532,70 @@ export class MapRenderer {
         ctx.fillText(c.name || '', c.cursor.x + 9 / zoom, c.cursor.y + 4 / zoom);
         ctx.restore();
       }
+      ctx.restore();
+    }
+  }
+
+  drawRulerOverlay(ctx, points, grid, zoom, docWidth = 1600, docHeight = 1000) {
+    if (!points.length) return;
+    const invZ = 1 / Math.max(0.2, zoom);
+    const metrics = computeTravelMetrics(points, grid);
+    ctx.save();
+    ctx.strokeStyle = '#ffb547';
+    ctx.lineWidth = 3 * invZ;
+    ctx.setLineDash([8 * invZ, 5 * invZ]);
+    ctx.beginPath();
+    points.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.font = `700 ${Math.round(12 * invZ)}px sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    for (let i = 0; i < points.length; i++) {
+      ctx.fillStyle = '#ffb547';
+      ctx.strokeStyle = '#141118';
+      ctx.lineWidth = 2 * invZ;
+      ctx.beginPath();
+      ctx.arc(points[i].x, points[i].y, 5 * invZ, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    for (const seg of metrics.segments) {
+      const a = points[seg.index];
+      const b = points[seg.index + 1];
+      const mx = (a.x + b.x) / 2;
+      const my = (a.y + b.y) / 2;
+      const lbl = `${seg.distance >= 10 ? Math.round(seg.distance) : seg.distance.toFixed(1)} ${seg.unit}`;
+      const tw = ctx.measureText(lbl).width + 12 * invZ;
+      const bh = 20 * invZ;
+      ctx.fillStyle = 'rgba(18, 20, 24, 0.88)';
+      ctx.strokeStyle = '#ffb547';
+      ctx.lineWidth = 1.2 * invZ;
+      ctx.fillRect(mx - tw / 2, my - bh / 2, tw, bh);
+      ctx.strokeRect(mx - tw / 2, my - bh / 2, tw, bh);
+      ctx.fillStyle = '#fff3d1';
+      ctx.fillText(lbl, mx, my);
+    }
+
+    if (points.length >= 2) {
+      const last = points[points.length - 1];
+      const totLbl = `Total: ${metrics.totalDistance >= 10 ? Math.round(metrics.totalDistance) : metrics.totalDistance.toFixed(1)} ${metrics.unit} · Pé: ${metrics.travel.foot}`;
+      const tw = ctx.measureText(totLbl).width + 16 * invZ;
+      const bh = 24 * invZ;
+      const pad = 8 * invZ;
+      const boxX = clamp(last.x - tw / 2, pad, Math.max(pad, docWidth - tw - pad));
+      const wantTop = last.y - 26 * invZ - bh / 2;
+      const boxY = wantTop < pad ? Math.min(docHeight - bh - pad, last.y + 18 * invZ) : wantTop;
+      ctx.fillStyle = 'rgba(12, 16, 20, 0.94)';
+      ctx.strokeStyle = '#6cf0d2';
+      ctx.lineWidth = 1.6 * invZ;
+      ctx.fillRect(boxX, boxY, tw, bh);
+      ctx.strokeRect(boxX, boxY, tw, bh);
+      ctx.fillStyle = '#6cf0d2';
+      ctx.fillText(totLbl, boxX + tw / 2, boxY + bh / 2);
     }
     ctx.restore();
   }
@@ -490,15 +640,9 @@ export class MapRenderer {
 
     if (Math.abs(st.warmth || 0) > 0.02) {
       ctx.save();
-      if (st.warmth > 0) {
-        ctx.globalCompositeOperation = 'color';
-        ctx.globalAlpha = Math.min(0.42, st.warmth * 0.55);
-        ctx.fillStyle = '#c9974c';
-      } else {
-        ctx.globalCompositeOperation = 'color';
-        ctx.globalAlpha = Math.min(0.42, Math.abs(st.warmth) * 0.55);
-        ctx.fillStyle = '#476899';
-      }
+      ctx.globalCompositeOperation = 'color';
+      ctx.globalAlpha = Math.min(0.42, Math.abs(st.warmth) * 0.55);
+      ctx.fillStyle = st.warmth > 0 ? '#c9974c' : '#476899';
       ctx.fillRect(0, 0, w, h);
       ctx.restore();
     }
@@ -591,7 +735,7 @@ export class MapRenderer {
     }
   }
 
-  drawBrushCursor(ctx, cursor, zoom) {
+  drawBrushCursor(ctx, cursor, doc, terrainLayer, zoom) {
     const invZ = 1 / Math.max(0.2, zoom);
     ctx.save();
     if (cursor.kind === 'symbol' && cursor.packId && cursor.assetId) {
@@ -600,11 +744,26 @@ export class MapRenderer {
         const [, , rw, rh] = sp.rect;
         const w = cursor.size || 88;
         const h = (w * rh) / Math.max(1, rw);
+        const inside = cursor.x >= 0 && cursor.y >= 0 && cursor.x <= doc.width && cursor.y <= doc.height;
+        const groundRgb = terrainLayer ? this.terrainCompositor.sampleTerrainColor(terrainLayer.id, cursor.x, cursor.y + h * 0.34, doc.width, doc.height) : null;
+        const grounded = this.images.getGroundedSprite(cursor.packId, cursor.assetId, sp, {
+          tint: cursor.tint,
+          tintStrength: cursor.tintStrength || 0,
+          groundRgb,
+          groundBlend: cursor.groundBlend ?? 0.38,
+          baseFeather: cursor.baseFeather ?? 0.25,
+        });
         ctx.translate(cursor.x, cursor.y);
         ctx.rotate(((cursor.rotation || 0) * Math.PI) / 180);
         ctx.scale(cursor.flipX ? -1 : 1, cursor.flipY ? -1 : 1);
-        ctx.globalAlpha = 0.56;
-        ctx.drawImage(sp.image, sp.rect[0], sp.rect[1], rw, rh, -w / 2, -h / 2, w, h);
+        ctx.globalAlpha = inside ? 0.62 : 0.25;
+        if (grounded) ctx.drawImage(grounded, 0, 0, grounded.width, grounded.height, -w / 2, -h / 2, w, h);
+        else ctx.drawImage(sp.image, sp.rect[0], sp.rect[1], rw, rh, -w / 2, -h / 2, w, h);
+        if (!inside) {
+          ctx.strokeStyle = '#e25f5f';
+          ctx.lineWidth = 2 * invZ;
+          ctx.strokeRect(-w / 2, -h / 2, w, h);
+        }
       }
     } else if (cursor.radius > 0) {
       ctx.strokeStyle = cursor.color || '#6cf0d2';
@@ -617,7 +776,7 @@ export class MapRenderer {
     ctx.restore();
   }
 
-  drawObject(ctx, obj) {
+  drawObject(ctx, obj, doc, terrainLayer) {
     ctx.save();
     if (obj.type === 'path') {
       ctx.globalAlpha = obj.opacity ?? 1;
@@ -628,7 +787,6 @@ export class MapRenderer {
       const pts = obj.points || [];
       if (obj.preset === 'river' && pts.length >= 2) {
         const steps = pts.length - 1;
-        // Borda da margem
         for (let i = 0; i < steps; i++) {
           const t = (i + 0.5) / Math.max(1, steps);
           const factor = (obj.taperStart ?? 0.25) * (1 - t) + (obj.taperEnd ?? 1.45) * t;
@@ -642,7 +800,6 @@ export class MapRenderer {
             ctx.stroke();
           }
         }
-        // Leito d'água + brilho central sutil
         for (let i = 0; i < steps; i++) {
           const t = (i + 0.5) / Math.max(1, steps);
           const factor = (obj.taperStart ?? 0.25) * (1 - t) + (obj.taperEnd ?? 1.45) * t;
@@ -666,7 +823,6 @@ export class MapRenderer {
         ctx.lineWidth = obj.width || 3.5;
         drawSmoothCurve(ctx, pts);
         ctx.stroke();
-        // Traços de declive perpendiculares ao penhasco
         ctx.lineWidth = Math.max(1.2, (obj.width || 3.5) * 0.45);
         for (let i = 0; i < pts.length - 1; i++) {
           const a = pts[i], b = pts[i + 1];
@@ -748,24 +904,48 @@ export class MapRenderer {
       }
     } else if (obj.type === 'symbol') {
       const sp = this.images.getSpriteSync(obj.packId, obj.assetId, this.onAsyncAsset);
+      const w = obj.width || 80;
+      const h = obj.height || (sp?.rect ? (w * sp.rect[3]) / Math.max(1, sp.rect[2]) : w);
+      const cShadow = obj.contactShadow ?? 0.55;
+
+      // Sombra de contato orgânica ancorada no solo (antes da rotação invertida)
+      if (doc?.mode === 'atlas' && cShadow > 0.02 && (obj.opacity ?? 1) > 0.25) {
+        ctx.save();
+        const sg = ctx.createRadialGradient(obj.x + w * 0.04, obj.y + h * 0.34, w * 0.05, obj.x + w * 0.04, obj.y + h * 0.34, w * 0.42);
+        sg.addColorStop(0, `rgba(24, 17, 10, ${0.34 * cShadow * (obj.opacity ?? 1)})`);
+        sg.addColorStop(1, 'rgba(24, 17, 10, 0)');
+        ctx.fillStyle = sg;
+        ctx.beginPath();
+        ctx.ellipse(obj.x + w * 0.04, obj.y + h * 0.34, w * 0.42, Math.max(4, h * 0.14), 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
       ctx.translate(obj.x, obj.y);
       ctx.rotate(((obj.rotation || 0) * Math.PI) / 180);
       ctx.scale(obj.flipX ? -1 : 1, obj.flipY ? -1 : 1);
       ctx.globalAlpha = obj.opacity ?? 1;
       ctx.globalCompositeOperation = obj.blendMode || 'source-over';
       if (obj.shadow?.on) {
-        ctx.shadowColor = obj.shadow.color || 'rgba(0,0,0,0.38)';
-        ctx.shadowBlur = obj.shadow.blur ?? 8;
-        ctx.shadowOffsetX = obj.shadow.offsetX ?? 3;
+        ctx.shadowColor = obj.shadow.color || 'rgba(0,0,0,0.34)';
+        ctx.shadowBlur = obj.shadow.blur ?? 7;
+        ctx.shadowOffsetX = obj.shadow.offsetX ?? 2;
         ctx.shadowOffsetY = obj.shadow.offsetY ?? 4;
       }
       if (sp?.image) {
         const [, , rw, rh] = sp.rect;
-        const w = obj.width || 80;
-        const h = obj.height || (w * rh) / Math.max(1, rw);
-        const tinted = this.images.getTintedCanvas(obj.packId, obj.assetId, sp, obj.tint, obj.tintStrength);
-        if (tinted) {
-          ctx.drawImage(tinted, 0, 0, tinted.width, tinted.height, -w / 2, -h / 2, w, h);
+        const groundRgb = (doc?.mode === 'atlas' && terrainLayer)
+          ? this.terrainCompositor.sampleTerrainColor(terrainLayer.id, obj.x, obj.y + h * 0.34, doc.width, doc.height)
+          : null;
+        const grounded = this.images.getGroundedSprite(obj.packId, obj.assetId, sp, {
+          tint: obj.tint,
+          tintStrength: obj.tintStrength || 0,
+          groundRgb,
+          groundBlend: doc?.mode === 'atlas' ? (obj.groundBlend ?? 0.38) : 0,
+          baseFeather: doc?.mode === 'atlas' ? (obj.baseFeather ?? 0.25) : 0,
+        });
+        if (grounded) {
+          ctx.drawImage(grounded, 0, 0, grounded.width, grounded.height, -w / 2, -h / 2, w, h);
         } else {
           ctx.drawImage(sp.image, sp.rect[0], sp.rect[1], rw, rh, -w / 2, -h / 2, w, h);
         }

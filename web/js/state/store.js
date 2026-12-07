@@ -15,12 +15,22 @@ export function createEditorStore(initial = {}) {
     activeAssetId: 'mountain',
     symbolCategory: 'all',
     symbolSearch: '',
+    symbolStampMode: 'single', // single | scatter | path
     symbolSize: 92,
     symbolRotation: 0,
     symbolFlipX: false,
     symbolTint: '#4f7a4a',
     symbolTintStrength: 0,
+    symbolGroundBlend: 0.38,
+    symbolContactShadow: 0.55,
+    symbolBaseFeather: 0.25,
     symbolShadow: true,
+    autoGround: true,
+    protectRivers: true,
+
+    stampPathSpacing: 54,
+    stampPathAlign: false,
+    stampPathJitter: 6,
 
     maskOp: 'land', // land | water | river_carve
     maskShape: 'fractal', // fractal | circle
@@ -79,6 +89,9 @@ export function createEditorStore(initial = {}) {
     pinTitle: 'Ponto de Interesse',
     pinNotes: '',
     pinExport: false,
+
+    rulerPoints: [],
+    cropRect: null,
 
     wallKind: 'wall',
     wallStyle: 'stone',

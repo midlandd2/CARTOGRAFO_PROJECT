@@ -4,6 +4,8 @@ import {
   getTextureSwatchUrl,
   registerCustomTexture,
 } from '../engine/textures.js';
+import { computeTravelMetrics } from '../tools/ruler.js';
+import { escHtml, escAttr } from './escape.js';
 import { showToast } from './toast.js';
 
 export const PATH_PRESETS = [
@@ -57,9 +59,9 @@ function renderTextureGrid(allTextures, activeTexId, categories) {
       ${list.map((t) => {
         const url = getTextureSwatchUrl(t.id);
         return `
-          <button type="button" class="tex-swatch ${activeTexId === t.id ? 'active' : ''}" data-texid="${t.id}" title="${t.name}">
+          <button type="button" class="tex-swatch ${activeTexId === t.id ? 'active' : ''}" data-texid="${escAttr(t.id)}" title="${escAttr(t.name)}">
             <span class="tex-thumb" style="background-image:url('${url}')"></span>
-            <span>${t.name}</span>
+            <span>${escHtml(t.name)}</span>
           </button>
         `;
       }).join('')}
@@ -68,18 +70,18 @@ function renderTextureGrid(allTextures, activeTexId, categories) {
 }
 
 function renderSelectInspector(body, st, ctx) {
-  const { commands, store, renderSidebar, requestDraw, api } = ctx;
+  const { commands, store, renderSidebar, requestDraw } = ctx;
   const selObjs = (st.doc.objects || []).filter((o) => st.selectedIds.has(o.id));
   if (!selObjs.length) {
     body.innerHTML = `
       <div class="section-card">
         <div class="section-title"><span>Selecionar & Transformar</span></div>
         <p style="font-size:12px;color:var(--text-muted);margin:0">
-          Clique em qualquer símbolo, texto, estrada, rio, região ou pin no mapa para editar propriedades, mover, redimensionar ou rotacionar pelas alças.<br><br>
-          <strong>Dicas rápidas:</strong><br>
-          • <strong>Espaço + Arraste</strong> ou botão do meio: mover câmera<br>
-          • <strong>Roda do mouse</strong>: zoom suave<br>
-          • <strong>Ctrl+Z / Ctrl+Y</strong>: desfazer / refazer<br>
+          Clique em qualquer símbolo, texto, estrada, rio, região ou pin dentro do mapa para editar propriedades, mover, redimensionar ou rotacionar pelas alças.<br><br>
+          <strong>Atalhos:</strong><br>
+          • <strong>Espaço + Arraste</strong>: mover câmera<br>
+          • <strong>[ / ]</strong>: tamanho do pincel/carimbo<br>
+          • <strong>G</strong>: Régua de Viagem · <strong>K</strong>: Recorte Regional<br>
           • <strong>Ctrl+D</strong>: duplicar · <strong>Del</strong>: excluir
         </p>
       </div>
@@ -101,8 +103,8 @@ function renderSelectInspector(body, st, ctx) {
       const clones = selObjs.map((o) => ({
         ...structuredClone(o),
         id: `${o.type.slice(0, 3)}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        ...(o.x != null ? { x: o.x + 28, y: o.y + 28 } : {}),
-        ...(o.points ? { points: o.points.map((p) => ({ ...p, x: p.x + 28, y: p.y + 28 })) } : {}),
+        ...(o.x != null ? { x: Math.min(st.doc.width, o.x + 28), y: Math.min(st.doc.height, o.y + 28) } : {}),
+        ...(o.points ? { points: o.points.map((p) => ({ ...p, x: Math.min(st.doc.width, p.x + 28), y: Math.min(st.doc.height, p.y + 28) })) } : {}),
       }));
       await commands.applyLocal('obj.batchAdd', { objects: clones });
       store.set({ selectedIds: new Set(clones.map((c) => c.id)) });
@@ -128,7 +130,7 @@ function renderSelectInspector(body, st, ctx) {
   if (obj.type === 'symbol') {
     specificHtml = `
       <div class="section-card">
-        <div class="section-title"><span>Símbolo · ${obj.assetId}</span></div>
+        <div class="section-title"><span>Símbolo · ${escHtml(obj.assetId)}</span></div>
         <div class="grid-2col">
           <div class="field"><label><span>Tamanho</span><span>${Math.round(obj.width || 80)}px</span></label>
             <input type="range" id="in-size" min="18" max="420" value="${Math.round(obj.width || 80)}">
@@ -142,9 +144,15 @@ function renderSelectInspector(body, st, ctx) {
           <div class="field"><label><span>Força da Tinta</span><span>${Math.round((obj.tintStrength || 0) * 100)}%</span></label>
             <input type="range" id="in-tstr" min="0" max="0.85" step="0.05" value="${obj.tintStrength || 0}">
           </div>
+          <div class="field"><label><span>Integração Solo</span><span>${Math.round((obj.groundBlend ?? 0.38) * 100)}%</span></label>
+            <input type="range" id="in-gblend" min="0" max="1" step="0.05" value="${obj.groundBlend ?? 0.38}">
+          </div>
+          <div class="field"><label><span>Sombra Contato</span><span>${Math.round((obj.contactShadow ?? 0.55) * 100)}%</span></label>
+            <input type="range" id="in-cshad" min="0" max="1" step="0.05" value="${obj.contactShadow ?? 0.55}">
+          </div>
         </div>
         <div class="row wrap">
-          <label class="row"><span style="font-size:11px;color:var(--text-muted)">Cor tinta</span><input type="color" id="in-tint" value="${obj.tint || '#4f7a4a'}"></label>
+          <label class="row"><span style="font-size:11px;color:var(--text-muted)">Cor tinta</span><input type="color" id="in-tint" value="${escAttr(obj.tint || '#4f7a4a')}"></label>
           <button type="button" class="btn sm ${obj.flipX ? 'portal' : ''}" id="in-fx">⇄ Espelhar H</button>
           <button type="button" class="btn sm ${obj.shadow?.on ? 'portal' : ''}" id="in-sh">🌑 Sombra</button>
         </div>
@@ -155,7 +163,7 @@ function renderSelectInspector(body, st, ctx) {
       <div class="section-card">
         <div class="section-title"><span>Rótulo Cartográfico</span></div>
         <div class="field"><label><span>Texto</span></label>
-          <textarea id="in-txt" rows="2">${obj.text || ''}</textarea>
+          <textarea id="in-txt" rows="2">${escHtml(obj.text || '')}</textarea>
         </div>
         <div class="grid-2col">
           <div class="field"><label><span>Tamanho</span><span>${Math.round(obj.size || 24)}px</span></label>
@@ -172,7 +180,7 @@ function renderSelectInspector(body, st, ctx) {
           </div>
         </div>
         <div class="row wrap">
-          <label class="row"><span style="font-size:11px">Texto</span><input type="color" id="in-col" value="${obj.color || '#3c2b19'}"></label>
+          <label class="row"><span style="font-size:11px">Texto</span><input type="color" id="in-col" value="${escAttr(obj.color || '#3c2b19')}"></label>
           <select id="in-banner" class="grow">
             <option value="none" ${obj.bannerStyle === 'none' ? 'selected' : ''}>Sem faixa</option>
             <option value="ribbon" ${obj.bannerStyle === 'ribbon' ? 'selected' : ''}>Pergaminho</option>
@@ -185,8 +193,8 @@ function renderSelectInspector(body, st, ctx) {
   } else if (obj.type === 'path') {
     specificHtml = `
       <div class="section-card">
-        <div class="section-title"><span>Caminho (${obj.preset || 'rio'})</span></div>
-        <p style="font-size:11px;color:var(--text-muted);margin:0">Arraste os pontos verdes no mapa para moldar ou clique nos pontos laranja para adicionar vértices.</p>
+        <div class="section-title"><span>Caminho (${escHtml(obj.preset || 'rio')})</span></div>
+        <p style="font-size:11px;color:var(--text-muted);margin:0">Arraste os pontos verdes para moldar, clique nos pontos laranja para inserir vértice ou clique com o botão direito para remover.</p>
         <div class="grid-2col">
           <div class="field"><label><span>Largura</span><span>${obj.width || 6}px</span></label>
             <input type="range" id="in-pw" min="1" max="36" step="0.5" value="${obj.width || 6}">
@@ -196,7 +204,7 @@ function renderSelectInspector(body, st, ctx) {
           </div>
         </div>
         <div class="row wrap">
-          <label class="row"><span style="font-size:11px">Cor</span><input type="color" id="in-sc" value="${obj.strokeColor || '#568b99'}"></label>
+          <label class="row"><span style="font-size:11px">Cor</span><input type="color" id="in-sc" value="${escAttr(obj.strokeColor || '#568b99')}"></label>
           <label class="row"><input type="checkbox" id="in-sm" ${obj.smooth !== false ? 'checked' : ''}><span>Suavizar curva</span></label>
           <button type="button" class="btn sm" id="in-rev">⇄ Inverter</button>
         </div>
@@ -215,8 +223,8 @@ function renderSelectInspector(body, st, ctx) {
           </div>
         </div>
         <div class="row wrap">
-          <input type="color" id="in-fc" value="${obj.fillColor || '#9f3b2e'}" title="Preenchimento">
-          <input type="color" id="in-sc" value="${obj.strokeColor || '#4e1f18'}" title="Borda">
+          <input type="color" id="in-fc" value="${escAttr(obj.fillColor || '#9f3b2e')}" title="Preenchimento">
+          <input type="color" id="in-sc" value="${escAttr(obj.strokeColor || '#4e1f18')}" title="Borda">
           <select id="in-hatch" class="grow">
             <option value="none" ${!obj.fillPatternRef || obj.fillPatternRef === 'none' ? 'selected' : ''}>Sem hachura</option>
             <option value="hatch-diag" ${obj.fillPatternRef === 'hatch-diag' ? 'selected' : ''}>Hachura Diagonal</option>
@@ -231,10 +239,10 @@ function renderSelectInspector(body, st, ctx) {
     specificHtml = `
       <div class="section-card">
         <div class="section-title"><span>Pin de Lore</span></div>
-        <div class="field"><label><span>Título visível</span></label><input type="text" id="in-ptitle" value="${obj.title || ''}"></div>
-        <div class="field"><label><span>Notas do Mestre</span></label><textarea id="in-pnotes" rows="3">${obj.notes || ''}</textarea></div>
+        <div class="field"><label><span>Título visível</span></label><input type="text" id="in-ptitle" value="${escAttr(obj.title || '')}"></div>
+        <div class="field"><label><span>Notas do Mestre</span></label><textarea id="in-pnotes" rows="3">${escHtml(obj.notes || '')}</textarea></div>
         <div class="row wrap">
-          <input type="color" id="in-pcol" value="${obj.color || '#c93c3c'}">
+          <input type="color" id="in-pcol" value="${escAttr(obj.color || '#c93c3c')}">
           <label class="row"><input type="checkbox" id="in-pexp" ${obj.exportInPng ? 'checked' : ''}><span>Exportar no PNG</span></label>
         </div>
       </div>
@@ -248,7 +256,7 @@ function renderSelectInspector(body, st, ctx) {
       <div class="section-title"><span>Ordem, Camada & Ações</span></div>
       <div class="field"><label><span>Camada</span></label>
         <select id="in-layer">
-          ${objLayers.map((l) => `<option value="${l.id}" ${l.id === obj.layerId ? 'selected' : ''}>${l.name}</option>`).join('')}
+          ${objLayers.map((l) => `<option value="${escAttr(l.id)}" ${l.id === obj.layerId ? 'selected' : ''}>${escHtml(l.name)}</option>`).join('')}
         </select>
       </div>
       <div class="row">
@@ -280,6 +288,10 @@ function renderSelectInspector(body, st, ctx) {
     body.querySelector('#in-op').onchange = (e) => patchObj({ opacity: Number(e.target.value) });
     body.querySelector('#in-tint').onchange = (e) => patchObj({ tint: e.target.value, tintStrength: Math.max(0.35, obj.tintStrength || 0.35) });
     body.querySelector('#in-tstr').onchange = (e) => patchObj({ tintStrength: Number(e.target.value), tint: obj.tint || '#4f7a4a' });
+    body.querySelector('#in-gblend').oninput = (e) => { obj.groundBlend = Number(e.target.value); requestDraw(); };
+    body.querySelector('#in-gblend').onchange = (e) => patchObj({ groundBlend: Number(e.target.value) });
+    body.querySelector('#in-cshad').oninput = (e) => { obj.contactShadow = Number(e.target.value); requestDraw(); };
+    body.querySelector('#in-cshad').onchange = (e) => patchObj({ contactShadow: Number(e.target.value) });
     body.querySelector('#in-fx').onclick = () => patchObj({ flipX: !obj.flipX }).then(renderSidebar);
     body.querySelector('#in-sh').onclick = () => patchObj({ shadow: { ...(obj.shadow || { blur: 6, offsetX: 2, offsetY: 4, color: 'rgba(28,20,12,0.34)' }), on: !obj.shadow?.on } }).then(renderSidebar);
   } else if (obj.type === 'text') {
@@ -318,8 +330,8 @@ function renderSelectInspector(body, st, ctx) {
     const clone = {
       ...structuredClone(obj),
       id: `${obj.type.slice(0, 3)}_${Date.now()}`,
-      ...(obj.x != null ? { x: obj.x + 28, y: obj.y + 28 } : {}),
-      ...(obj.points ? { points: obj.points.map((p) => ({ ...p, x: p.x + 28, y: p.y + 28 })) } : {}),
+      ...(obj.x != null ? { x: Math.min(st.doc.width, obj.x + 28), y: Math.min(st.doc.height, obj.y + 28) } : {}),
+      ...(obj.points ? { points: obj.points.map((p) => ({ ...p, x: Math.min(st.doc.width, p.x + 28), y: Math.min(st.doc.height, p.y + 28) })) } : {}),
     };
     await commands.applyLocal('obj.add', { object: clone });
     store.set({ selectedIds: new Set([clone.id]) });
@@ -366,9 +378,9 @@ export function renderSidebarTab(body, sidebarTab, ctx) {
         <div class="section-title"><span>Estilos Prontos do Atlas</span></div>
         <div class="style-grid compact">
           ${ATLAS_STYLES.map((s) => `
-            <button type="button" class="style-card ${f.preset === s.id ? 'active' : ''}" data-apply-style="${s.id}">
+            <button type="button" class="style-card ${f.preset === s.id ? 'active' : ''}" data-apply-style="${escAttr(s.id)}">
               <div class="style-swatches">${s.previewColors.map((c) => `<span style="background:${c}"></span>`).join('')}</div>
-              <strong>${s.name}</strong>
+              <strong>${escHtml(s.name)}</strong>
             </button>
           `).join('')}
         </div>
@@ -378,12 +390,12 @@ export function renderSidebarTab(body, sidebarTab, ctx) {
         <div class="section-title"><span>Costa, Oceano e Pergaminho</span></div>
         <div class="field"><label><span>Oceano Base</span></label>
           <select id="st-ocean">
-            ${oceanTex.map((t) => `<option value="${t.id}" ${tc.oceanTexture === t.id ? 'selected' : ''}>${t.name}</option>`).join('')}
+            ${oceanTex.map((t) => `<option value="${escAttr(t.id)}" ${tc.oceanTexture === t.id ? 'selected' : ''}>${escHtml(t.name)}</option>`).join('')}
           </select>
         </div>
         <div class="field"><label><span>Textura Base da Terra</span></label>
           <select id="st-land">
-            ${landTex.map((t) => `<option value="${t.id}" ${tc.landBaseTexture === t.id ? 'selected' : ''}>${t.name}</option>`).join('')}
+            ${landTex.map((t) => `<option value="${escAttr(t.id)}" ${tc.landBaseTexture === t.id ? 'selected' : ''}>${escHtml(t.name)}</option>`).join('')}
           </select>
         </div>
         <div class="field"><label><span>Estilo da Costa</span></label>
@@ -413,7 +425,7 @@ export function renderSidebarTab(body, sidebarTab, ctx) {
             <input type="range" id="st-hs" min="0" max="1" step="0.05" value="${tc.hatchStrength ?? 0.15}">
           </div>
           <div class="field"><label><span>Cor da Tinta</span></label>
-            <input type="color" id="st-ccol" value="${tc.coastColor || '#433422'}">
+            <input type="color" id="st-ccol" value="${escAttr(tc.coastColor || '#433422')}">
           </div>
         </div>
         <label class="row"><input type="checkbox" id="st-rhumb" ${tc.rhumbLines ? 'checked' : ''}><span>Linhas de Rumo Náuticas no Oceano</span></label>
@@ -463,7 +475,7 @@ export function renderSidebarTab(body, sidebarTab, ctx) {
           </div>
         </div>
         <div class="field"><label><span>Subtítulo do Cartucho</span></label>
-          <input type="text" id="fr-sub" value="${fr.subtitle || ''}" placeholder="Ex.: Terceira Era do Reino">
+          <input type="text" id="fr-sub" value="${escAttr(fr.subtitle || '')}" placeholder="Ex.: Terceira Era do Reino">
         </div>
         <div class="row wrap">
           <label class="row"><input type="checkbox" id="fr-title" ${fr.showTitle ? 'checked' : ''}><span>Título</span></label>
@@ -477,11 +489,26 @@ export function renderSidebarTab(body, sidebarTab, ctx) {
           <label class="btn sm" style="cursor:pointer">+ Subir PNG<input type="file" id="ref-up" accept="image/png,image/jpeg,image/webp" hidden></label>
         </div>
         ${st.doc.reference ? `
-          <div class="field"><label><span>Opacidade</span><span>${Math.round((st.doc.reference.opacity ?? 0.5) * 100)}%</span></label>
-            <input type="range" id="ref-op" min="0.05" max="1" step="0.05" value="${st.doc.reference.opacity ?? 0.5}">
+          <div class="grid-2col">
+            <div class="field"><label><span>Opacidade</span><span>${Math.round((st.doc.reference.opacity ?? 0.5) * 100)}%</span></label>
+              <input type="range" id="ref-op" min="0.05" max="1" step="0.05" value="${st.doc.reference.opacity ?? 0.5}">
+            </div>
+            <div class="field"><label><span>Rotação</span><span>${Math.round(st.doc.reference.rotation || 0)}°</span></label>
+              <input type="range" id="ref-rot" min="-180" max="180" value="${Math.round(st.doc.reference.rotation || 0)}">
+            </div>
+            <div class="field"><label><span>Pos X</span><span>${Math.round(st.doc.reference.x)}</span></label>
+              <input type="range" id="ref-x" min="0" max="${st.doc.width}" value="${Math.round(st.doc.reference.x)}">
+            </div>
+            <div class="field"><label><span>Pos Y</span><span>${Math.round(st.doc.reference.y)}</span></label>
+              <input type="range" id="ref-y" min="0" max="${st.doc.height}" value="${Math.round(st.doc.reference.y)}">
+            </div>
           </div>
-          <div class="row">
+          <div class="field"><label><span>Largura (px)</span><span>${Math.round(st.doc.reference.width)}</span></label>
+            <input type="range" id="ref-w" min="120" max="${st.doc.width * 2}" value="${Math.round(st.doc.reference.width)}">
+          </div>
+          <div class="row wrap">
             <label class="row"><input type="checkbox" id="ref-vis" ${st.doc.reference.visible ? 'checked' : ''}><span>Visível</span></label>
+            <label class="row"><input type="checkbox" id="ref-exp" ${st.doc.reference.exported ? 'checked' : ''}><span>Exportar</span></label>
             <button type="button" class="btn sm danger" id="ref-rem">Remover</button>
           </div>
         ` : `<p style="font-size:11px;color:var(--text-muted);margin:0">Envie um rascunho PNG para desenhar por cima.</p>`}
@@ -559,14 +586,25 @@ export function renderSidebarTab(body, sidebarTab, ctx) {
       } catch (err) { showToast(err.message || 'Erro ao enviar referência', 'err'); }
     };
     if (st.doc.reference) {
-      body.querySelector('#ref-op').onchange = (e) => commands.applyLocal('doc.meta', { reference: { ...st.doc.reference, opacity: Number(e.target.value) } });
-      body.querySelector('#ref-vis').onchange = (e) => commands.applyLocal('doc.meta', { reference: { ...st.doc.reference, visible: e.target.checked } });
+      const r = st.doc.reference;
+      const ratio = (r.height || 100) / Math.max(1, r.width || 100);
+      body.querySelector('#ref-op').onchange = (e) => commands.applyLocal('doc.meta', { reference: { ...r, opacity: Number(e.target.value) } });
+      body.querySelector('#ref-rot').onchange = (e) => commands.applyLocal('doc.meta', { reference: { ...r, rotation: Number(e.target.value) } });
+      body.querySelector('#ref-x').onchange = (e) => commands.applyLocal('doc.meta', { reference: { ...r, x: Number(e.target.value) } });
+      body.querySelector('#ref-y').onchange = (e) => commands.applyLocal('doc.meta', { reference: { ...r, y: Number(e.target.value) } });
+      body.querySelector('#ref-w').onchange = (e) => {
+        const w = Number(e.target.value);
+        commands.applyLocal('doc.meta', { reference: { ...r, width: w, height: Math.round(w * ratio) } });
+      };
+      body.querySelector('#ref-vis').onchange = (e) => commands.applyLocal('doc.meta', { reference: { ...r, visible: e.target.checked } });
+      body.querySelector('#ref-exp').onchange = (e) => commands.applyLocal('doc.meta', { reference: { ...r, exported: e.target.checked } });
       body.querySelector('#ref-rem').onclick = () => { setReferenceImg(null); commands.applyLocal('doc.meta', { reference: 'remove' }).then(renderSidebar); };
     }
     return;
   }
 
   if (sidebarTab === 'layers') {
+    const objCount = st.doc.layers.filter((x) => x.kind === 'objects').length;
     body.innerHTML = `
       <div class="section-card">
         <div class="section-title">
@@ -574,20 +612,27 @@ export function renderSidebarTab(body, sidebarTab, ctx) {
           <button type="button" class="btn sm portal" id="add-layer-btn">+ Camada</button>
         </div>
         ${[...st.doc.layers].reverse().map((l) => `
-          <div class="layer-card ${st.activeLayerId === l.id ? 'active' : ''}" data-lid="${l.id}">
+          <div class="layer-card ${st.activeLayerId === l.id ? 'active' : ''}" data-lid="${escAttr(l.id)}">
             <div class="row">
-              <span class="layer-kind">${l.kind}</span>
-              <input class="layer-name-inp grow" data-lname="${l.id}" value="${l.name}">
-              <button type="button" class="btn sm" data-up="${l.id}" title="Subir">↑</button>
-              <button type="button" class="btn sm" data-dn="${l.id}" title="Descer">↓</button>
-              <button type="button" class="btn sm" data-vis="${l.id}" title="Visibilidade">${l.visible ? '👁' : '🚫'}</button>
-              <button type="button" class="btn sm" data-lock="${l.id}" title="Bloquear">${l.locked ? '🔒' : '🔓'}</button>
+              <span class="layer-kind">${escHtml(l.kind)}</span>
+              <input class="layer-name-inp grow" data-lname="${escAttr(l.id)}" value="${escAttr(l.name)}">
+              <button type="button" class="btn sm" data-up="${escAttr(l.id)}" title="Subir">↑</button>
+              <button type="button" class="btn sm" data-dn="${escAttr(l.id)}" title="Descer">↓</button>
+              <button type="button" class="btn sm" data-vis="${escAttr(l.id)}" title="Visibilidade">${l.visible ? '👁' : '🚫'}</button>
+              <button type="button" class="btn sm" data-lock="${escAttr(l.id)}" title="Bloquear">${l.locked ? '🔒' : '🔓'}</button>
+              ${(l.kind !== 'objects' || objCount > 1) && st.doc.layers.length > 1 ? `<button type="button" class="btn sm danger" data-ldel="${escAttr(l.id)}" title="Excluir">✕</button>` : ''}
             </div>
             ${st.activeLayerId === l.id ? `
-              <div class="row" style="margin-top:6px;gap:8px">
+              <div class="row wrap" style="margin-top:6px;gap:6px">
                 <span style="font-size:10.5px;color:var(--text-muted)">Opac.</span>
-                <input type="range" class="grow" data-lop="${l.id}" min="0.1" max="1" step="0.05" value="${l.opacity ?? 1}">
-                ${l.kind === 'objects' ? `<label class="row" style="font-size:10.5px"><input type="checkbox" data-ysort="${l.id}" ${l.ySort ? 'checked' : ''}><span>Y-Sort</span></label>` : ''}
+                <input type="range" class="grow" data-lop="${escAttr(l.id)}" min="0.1" max="1" step="0.05" value="${l.opacity ?? 1}">
+                <select data-lbm="${escAttr(l.id)}" style="width:auto;padding:2px 4px;font-size:10.5px">
+                  <option value="source-over" ${l.blendMode === 'source-over' ? 'selected' : ''}>Normal</option>
+                  <option value="multiply" ${l.blendMode === 'multiply' ? 'selected' : ''}>Multiply</option>
+                  <option value="overlay" ${l.blendMode === 'overlay' ? 'selected' : ''}>Overlay</option>
+                  <option value="screen" ${l.blendMode === 'screen' ? 'selected' : ''}>Screen</option>
+                </select>
+                ${l.kind === 'objects' ? `<label class="row" style="font-size:10.5px"><input type="checkbox" data-ysort="${escAttr(l.id)}" ${l.ySort ? 'checked' : ''}><span>Y-Sort</span></label>` : ''}
               </div>
             ` : ''}
           </div>
@@ -608,7 +653,7 @@ export function renderSidebarTab(body, sidebarTab, ctx) {
     `;
     body.querySelectorAll('[data-lid]').forEach((el) => {
       el.onclick = (e) => {
-        if (e.target.closest('button, input, label')) return;
+        if (e.target.closest('button, input, label, select')) return;
         store.set({ activeLayerId: el.dataset.lid });
         renderSidebar();
       };
@@ -628,8 +673,17 @@ export function renderSidebarTab(body, sidebarTab, ctx) {
         commands.applyLocal('layer.patch', { id: l.id, patch: { locked: !l.locked } }).then(renderSidebar);
       };
     });
+    body.querySelectorAll('[data-ldel]').forEach((b) => {
+      b.onclick = () => {
+        if (!confirm('Excluir esta camada? Objetos serão movidos para outra camada do mesmo tipo.')) return;
+        commands.applyLocal('layer.delete', { id: b.dataset.ldel }).then(renderSidebar);
+      };
+    });
     body.querySelectorAll('[data-lop]').forEach((inp) => {
       inp.onchange = () => commands.applyLocal('layer.patch', { id: inp.dataset.lop, patch: { opacity: Number(inp.value) } });
+    });
+    body.querySelectorAll('[data-lbm]').forEach((sel) => {
+      sel.onchange = () => commands.applyLocal('layer.patch', { id: sel.dataset.lbm, patch: { blendMode: sel.value } });
     });
     body.querySelectorAll('[data-ysort]').forEach((chk) => {
       chk.onchange = () => commands.applyLocal('layer.patch', { id: chk.dataset.ysort, patch: { ySort: chk.checked } });
@@ -697,8 +751,8 @@ export function renderSidebarTab(body, sidebarTab, ctx) {
             <option value="half" ${g.snap === 'half' ? 'selected' : ''}>Meia célula (OmniVTT)</option>
           </select>
         </div>
-        <div class="field"><label><span>Rótulo de Escala (Barra)</span></label>
-          <input type="text" id="grid-scale" value="${g.scaleLabel || '50 km'}">
+        <div class="field"><label><span>Rótulo de Escala (Barra / Régua)</span></label>
+          <input type="text" id="grid-scale" value="${escAttr(g.scaleLabel || '50 km')}">
         </div>
       </div>
       <div class="section-card">
@@ -723,7 +777,6 @@ export function renderSidebarTab(body, sidebarTab, ctx) {
     return;
   }
 
-  // Aba principal: Ferramentas & Packs
   const tool = st.activeTool;
 
   if (tool === 'select') {
@@ -876,11 +929,16 @@ export function renderSidebarTab(body, sidebarTab, ctx) {
           <label class="btn sm" style="cursor:pointer">+ Subir PNG/SVG<input type="file" id="up-sym" accept=".png,.webp,.svg" hidden></label>
         </div>
         <select id="pack-sel">
-          ${st.packs.map((p) => `<option value="${p.id}" ${p.id === pack?.id ? 'selected' : ''}>${p.name} (${p.assets.length})</option>`).join('')}
+          ${st.packs.map((p) => `<option value="${escAttr(p.id)}" ${p.id === pack?.id ? 'selected' : ''}>${escHtml(p.name)} (${p.assets.length})</option>`).join('')}
         </select>
-        <input type="text" id="sym-q" value="${st.symbolSearch}" placeholder="Buscar montanha, cidade, dragão…">
+        <input type="text" id="sym-q" value="${escAttr(st.symbolSearch)}" placeholder="Buscar montanha, cidade, dragão…">
         <div class="row wrap">
-          ${cats.map((c) => `<button type="button" class="btn sm ${st.symbolCategory === c ? 'portal' : ''}" data-scat="${c}">${c === 'all' ? 'Todos' : c}</button>`).join('')}
+          ${cats.map((c) => `<button type="button" class="btn sm ${st.symbolCategory === c ? 'portal' : ''}" data-scat="${escAttr(c)}">${c === 'all' ? 'Todos' : escHtml(c)}</button>`).join('')}
+        </div>
+        <div class="row">
+          <button type="button" class="btn sm grow ${st.symbolStampMode === 'single' ? 'portal' : ''}" data-smode="single">1× Único</button>
+          <button type="button" class="btn sm grow ${st.symbolStampMode === 'scatter' ? 'portal' : ''}" data-smode="scatter">✦ Dispersão</button>
+          <button type="button" class="btn sm grow ${st.symbolStampMode === 'path' ? 'portal' : ''}" data-smode="path">〰 Em Linha</button>
         </div>
         <div class="grid-2col">
           <div class="field"><label><span>Tamanho</span><span>${st.symbolSize}px</span></label>
@@ -889,13 +947,21 @@ export function renderSidebarTab(body, sidebarTab, ctx) {
           <div class="field"><label><span>Rotação</span><span>${st.symbolRotation}°</span></label>
             <input type="range" id="sym-rot" min="-180" max="180" value="${st.symbolRotation}">
           </div>
+          <div class="field"><label><span>Integração Solo</span><span>${Math.round(st.symbolGroundBlend * 100)}%</span></label>
+            <input type="range" id="sym-gb" min="0" max="1" step="0.05" value="${st.symbolGroundBlend}">
+          </div>
+          <div class="field"><label><span>Força Tinta</span><span>${Math.round(st.symbolTintStrength * 100)}%</span></label>
+            <input type="range" id="sym-tstr" min="0" max="0.8" step="0.05" value="${st.symbolTintStrength}">
+          </div>
         </div>
         <div class="row wrap">
-          <label class="row"><input type="checkbox" id="chk-scatter" ${st.scatterMode ? 'checked' : ''}><span>Pincel Dispersão</span></label>
+          <label class="row"><span style="font-size:11px">Tinta</span><input type="color" id="sym-tint" value="${escAttr(st.symbolTint)}"></label>
+          <label class="row"><input type="checkbox" id="chk-ag" ${st.autoGround ? 'checked' : ''}><span>Auto-Terreno</span></label>
+          <label class="row"><input type="checkbox" id="chk-pr" ${st.protectRivers ? 'checked' : ''}><span>Proteger Rios</span></label>
           <label class="row"><input type="checkbox" id="chk-land" ${st.scatterLandOnly ? 'checked' : ''}><span>Só em Terra</span></label>
           <label class="row"><input type="checkbox" id="chk-sh" ${st.symbolShadow ? 'checked' : ''}><span>Sombra</span></label>
         </div>
-        ${st.scatterMode ? `
+        ${st.symbolStampMode === 'scatter' ? `
           <div class="grid-2col">
             <div class="field"><label><span>Densidade</span><span>${st.scatterDensity}</span></label>
               <input type="range" id="sc-den" min="1" max="16" value="${st.scatterDensity}">
@@ -904,13 +970,23 @@ export function renderSidebarTab(body, sidebarTab, ctx) {
               <input type="range" id="sc-sp" min="12" max="90" value="${st.scatterSpacing}">
             </div>
           </div>
+        ` : st.symbolStampMode === 'path' ? `
+          <div class="grid-2col">
+            <div class="field"><label><span>Espaçamento</span><span>${st.stampPathSpacing}px</span></label>
+              <input type="range" id="sp-spc" min="18" max="140" value="${st.stampPathSpacing}">
+            </div>
+            <div class="field"><label><span>Variação Pos.</span><span>${st.stampPathJitter}px</span></label>
+              <input type="range" id="sp-jit" min="0" max="30" value="${st.stampPathJitter}">
+            </div>
+          </div>
+          <label class="row"><input type="checkbox" id="sp-al" ${st.stampPathAlign ? 'checked' : ''}><span>Rotacionar seguindo o traço</span></label>
         ` : ''}
       </div>
       <div class="symbol-grid">
         ${filtered.map((a) => `
-          <div class="symbol-card ${st.activeAssetId === a.id ? 'active' : ''}" data-aid="${a.id}" title="${a.name}">
-            <canvas class="sym-thumb" width="52" height="52" data-crop-pack="${pack.id}" data-crop-asset="${a.id}"></canvas>
-            <span>${a.name}</span>
+          <div class="symbol-card ${st.activeAssetId === a.id ? 'active' : ''}" data-aid="${escAttr(a.id)}" title="${escAttr(a.name)}">
+            <canvas class="sym-thumb" width="52" height="52" data-crop-pack="${escAttr(pack.id)}" data-crop-asset="${escAttr(a.id)}"></canvas>
+            <span>${escHtml(a.name)}</span>
           </div>
         `).join('')}
       </div>
@@ -931,20 +1007,29 @@ export function renderSidebarTab(body, sidebarTab, ctx) {
     body.querySelectorAll('[data-scat]').forEach((b) => {
       b.onclick = () => { store.set({ symbolCategory: b.dataset.scat }); renderSidebar(); };
     });
-    body.querySelector('#sym-sz').oninput = (e) => {
-      store.set({ symbolSize: Number(e.target.value) });
-      e.target.previousElementSibling.querySelector('span:last-child').textContent = `${e.target.value}px`;
-    };
-    body.querySelector('#sym-rot').oninput = (e) => {
-      store.set({ symbolRotation: Number(e.target.value) });
-      e.target.previousElementSibling.querySelector('span:last-child').textContent = `${e.target.value}°`;
-    };
-    body.querySelector('#chk-scatter').onchange = (e) => { store.set({ scatterMode: e.target.checked }); renderSidebar(); };
+    body.querySelectorAll('[data-smode]').forEach((b) => {
+      b.onclick = () => {
+        const m = b.dataset.smode;
+        store.set({ symbolStampMode: m, scatterMode: m === 'scatter' });
+        renderSidebar();
+      };
+    });
+    body.querySelector('#sym-sz').oninput = (e) => { store.set({ symbolSize: Number(e.target.value) }); e.target.previousElementSibling.querySelector('span:last-child').textContent = `${e.target.value}px`; };
+    body.querySelector('#sym-rot').oninput = (e) => { store.set({ symbolRotation: Number(e.target.value) }); e.target.previousElementSibling.querySelector('span:last-child').textContent = `${e.target.value}°`; };
+    body.querySelector('#sym-gb').oninput = (e) => { store.set({ symbolGroundBlend: Number(e.target.value) }); e.target.previousElementSibling.querySelector('span:last-child').textContent = `${Math.round(e.target.value * 100)}%`; };
+    body.querySelector('#sym-tstr').oninput = (e) => { store.set({ symbolTintStrength: Number(e.target.value) }); e.target.previousElementSibling.querySelector('span:last-child').textContent = `${Math.round(e.target.value * 100)}%`; };
+    body.querySelector('#sym-tint').onchange = (e) => store.set({ symbolTint: e.target.value, symbolTintStrength: Math.max(0.35, st.symbolTintStrength) });
+    body.querySelector('#chk-ag').onchange = (e) => store.set({ autoGround: e.target.checked });
+    body.querySelector('#chk-pr').onchange = (e) => store.set({ protectRivers: e.target.checked });
     body.querySelector('#chk-land').onchange = (e) => store.set({ scatterLandOnly: e.target.checked });
     body.querySelector('#chk-sh').onchange = (e) => store.set({ symbolShadow: e.target.checked });
-    if (st.scatterMode) {
+    if (st.symbolStampMode === 'scatter') {
       body.querySelector('#sc-den').oninput = (e) => { store.set({ scatterDensity: Number(e.target.value) }); e.target.previousElementSibling.querySelector('span:last-child').textContent = e.target.value; };
       body.querySelector('#sc-sp').oninput = (e) => { store.set({ scatterSpacing: Number(e.target.value) }); e.target.previousElementSibling.querySelector('span:last-child').textContent = `${e.target.value}px`; };
+    } else if (st.symbolStampMode === 'path') {
+      body.querySelector('#sp-spc').oninput = (e) => { store.set({ stampPathSpacing: Number(e.target.value) }); e.target.previousElementSibling.querySelector('span:last-child').textContent = `${e.target.value}px`; };
+      body.querySelector('#sp-jit').oninput = (e) => { store.set({ stampPathJitter: Number(e.target.value) }); e.target.previousElementSibling.querySelector('span:last-child').textContent = `${e.target.value}px`; };
+      body.querySelector('#sp-al').onchange = (e) => store.set({ stampPathAlign: e.target.checked });
     }
     body.querySelectorAll('[data-aid]').forEach((el) => {
       el.onclick = () => {
@@ -968,6 +1053,50 @@ export function renderSidebarTab(body, sidebarTab, ctx) {
     return;
   }
 
+  if (tool === 'ruler') {
+    const metrics = computeTravelMetrics(st.rulerPoints || [], st.doc.grid);
+    body.innerHTML = `
+      <div class="section-card">
+        <div class="section-title"><span>Régua de Viagem RPG</span></div>
+        <p style="font-size:11.5px;color:var(--text-muted);margin:0">
+          Clique no mapa para marcar pontos da rota. Botão direito ou Esc limpa a régua.
+        </p>
+        ${(st.rulerPoints?.length || 0) >= 2 ? `
+          <div class="layer-card">
+            <strong>Distância Total: ${metrics.totalDistance >= 10 ? Math.round(metrics.totalDistance) : metrics.totalDistance.toFixed(1)} ${escHtml(metrics.unit)}</strong>
+            <div style="font-size:11px;color:var(--text-muted);margin-top:6px;line-height:1.55">
+              🚶 A pé (4 km/h): <strong>${escHtml(metrics.travel.foot)}</strong><br>
+              🏃 Marcha forçada: <strong>${escHtml(metrics.travel.forced)}</strong><br>
+              🐎 A cavalo: <strong>${escHtml(metrics.travel.mounted)}</strong><br>
+              🛒 Carroça / Caravana: <strong>${escHtml(metrics.travel.wagon)}</strong><br>
+              ⛵ Navio / Embarcação: <strong>${escHtml(metrics.travel.ship)}</strong>
+            </div>
+          </div>
+          <button type="button" class="btn sm danger" id="ruler-clear">Limpar Medição</button>
+        ` : `<p style="font-size:11.5px;color:var(--accent-2);margin:0">Marque pelo menos 2 pontos no mapa.</p>`}
+      </div>
+    `;
+    body.querySelector('#ruler-clear')?.addEventListener('click', () => {
+      store.set({ rulerPoints: [] });
+      renderSidebar();
+      requestDraw();
+    });
+    return;
+  }
+
+  if (tool === 'crop') {
+    body.innerHTML = `
+      <div class="section-card">
+        <div class="section-title"><span>Recorte Regional (Zoom-to-Detail)</span></div>
+        <p style="font-size:12px;color:var(--text-muted);margin:0">
+          Clique e arraste um retângulo sobre qualquer região do mapa-múndi.<br><br>
+          O Cartógrafo cria um novo Atlas ampliado preservando costas, biomas pintados, rios, cidades e recalculando a escala proporcionalmente!
+        </p>
+      </div>
+    `;
+    return;
+  }
+
   if (tool === 'path') {
     body.innerHTML = `
       <div class="section-card">
@@ -977,18 +1106,18 @@ export function renderSidebarTab(body, sidebarTab, ctx) {
           <button type="button" class="btn grow ${st.pathMode === 'click' ? 'portal' : ''}" data-pm="click">⌖ Clique-a-Clique</button>
         </div>
         <div class="row wrap">
-          ${PATH_PRESETS.map((p) => `<button type="button" class="btn sm ${st.pathPreset === p.id ? 'portal' : ''}" data-pp="${p.id}">${p.name}</button>`).join('')}
+          ${PATH_PRESETS.map((p) => `<button type="button" class="btn sm ${st.pathPreset === p.id ? 'portal' : ''}" data-pp="${escAttr(p.id)}">${escHtml(p.name)}</button>`).join('')}
         </div>
         <div class="grid-2col">
           <div class="field"><label><span>Largura</span><span>${st.pathWidth}px</span></label>
             <input type="range" id="pa-w" min="1.5" max="28" step="0.5" value="${st.pathWidth}">
           </div>
           <div class="field"><label><span>Cor Principal</span></label>
-            <input type="color" id="pa-c" value="${st.pathColor}">
+            <input type="color" id="pa-c" value="${escAttr(st.pathColor)}">
           </div>
         </div>
         <p style="font-size:11px;color:var(--text-muted);margin:0">
-          ${st.pathMode === 'click' ? 'Clique pontos no mapa e dê <strong>duplo-clique</strong> (ou Enter) para finalizar.' : 'Pressione e arraste no mapa para desenhar o caminho suave.'}
+          ${st.pathMode === 'click' ? 'Clique dentro do mapa e dê <strong>duplo-clique</strong> (ou Enter) para finalizar.' : 'Pressione e arraste no mapa para desenhar o caminho suave.'}
         </p>
       </div>
     `;
@@ -1010,11 +1139,11 @@ export function renderSidebarTab(body, sidebarTab, ctx) {
       <div class="section-card">
         <div class="section-title"><span>Regiões & Reinos Políticos</span></div>
         <div class="row wrap">
-          ${REGION_PRESETS.map((r) => `<button type="button" class="btn sm ${st.regionPreset === r.id ? 'portal' : ''}" data-rp="${r.id}">${r.name}</button>`).join('')}
+          ${REGION_PRESETS.map((r) => `<button type="button" class="btn sm ${st.regionPreset === r.id ? 'portal' : ''}" data-rp="${escAttr(r.id)}">${escHtml(r.name)}</button>`).join('')}
         </div>
         <div class="grid-2col">
-          <div class="field"><label><span>Preenchimento</span></label><input type="color" id="rg-fc" value="${st.regionFillColor}"></div>
-          <div class="field"><label><span>Borda</span></label><input type="color" id="rg-sc" value="${st.regionStrokeColor}"></div>
+          <div class="field"><label><span>Preenchimento</span></label><input type="color" id="rg-fc" value="${escAttr(st.regionFillColor)}"></div>
+          <div class="field"><label><span>Borda</span></label><input type="color" id="rg-sc" value="${escAttr(st.regionStrokeColor)}"></div>
           <div class="field"><label><span>Opacidade</span><span>${Math.round(st.regionOpacity * 100)}%</span></label>
             <input type="range" id="rg-op" min="0.08" max="0.85" step="0.04" value="${st.regionOpacity}">
           </div>
@@ -1028,7 +1157,7 @@ export function renderSidebarTab(body, sidebarTab, ctx) {
             </select>
           </div>
         </div>
-        <p style="font-size:11px;color:var(--text-muted);margin:0">Clique pontos no mapa para traçar o contorno do reino e dê <strong>duplo-clique</strong> para fechar.</p>
+        <p style="font-size:11px;color:var(--text-muted);margin:0">Clique pontos dentro do mapa para traçar o contorno do reino e dê <strong>duplo-clique</strong> para fechar.</p>
       </div>
     `;
     body.querySelectorAll('[data-rp]').forEach((b) => {
@@ -1050,10 +1179,10 @@ export function renderSidebarTab(body, sidebarTab, ctx) {
       <div class="section-card">
         <div class="section-title"><span>Tipografia Cartográfica</span></div>
         <div class="row wrap">
-          ${TEXT_PRESETS.map((tp) => `<button type="button" class="btn sm ${st.textPreset === tp.id ? 'portal' : ''}" data-tp="${tp.id}">${tp.name}</button>`).join('')}
+          ${TEXT_PRESETS.map((tp) => `<button type="button" class="btn sm ${st.textPreset === tp.id ? 'portal' : ''}" data-tp="${escAttr(tp.id)}">${escHtml(tp.name)}</button>`).join('')}
         </div>
         <div class="field"><label><span>Texto a inserir</span></label>
-          <textarea id="tx-draft" rows="2">${st.textDraft}</textarea>
+          <textarea id="tx-draft" rows="2">${escHtml(st.textDraft)}</textarea>
         </div>
         <div class="field"><label><span>Fonte</span></label>
           <select id="tx-font">
@@ -1083,11 +1212,11 @@ export function renderSidebarTab(body, sidebarTab, ctx) {
           </div>
         </div>
         <div class="row wrap">
-          <input type="color" id="tx-col" value="${st.textColor}">
+          <input type="color" id="tx-col" value="${escAttr(st.textColor)}">
           <label class="row"><input type="checkbox" id="tx-it" ${st.textItalic ? 'checked' : ''}><span>Itálico</span></label>
           <label class="row"><input type="checkbox" id="tx-sh" ${st.textShadow ? 'checked' : ''}><span>Sombra</span></label>
         </div>
-        <p style="font-size:11px;color:var(--text-muted);margin:0">Clique no mapa onde quiser posicionar o rótulo.</p>
+        <p style="font-size:11px;color:var(--text-muted);margin:0">Clique dentro do mapa onde quiser posicionar o rótulo.</p>
       </div>
     `;
     body.querySelectorAll('[data-tp]').forEach((b) => {
@@ -1117,13 +1246,13 @@ export function renderSidebarTab(body, sidebarTab, ctx) {
         <div class="row wrap">
           ${icons.map((ic) => `<button type="button" class="btn sm ${st.pinIcon === ic ? 'portal' : ''}" data-pic="${ic}">${ic}</button>`).join('')}
         </div>
-        <div class="field"><label><span>Título do Local</span></label><input type="text" id="pin-t" value="${st.pinTitle}"></div>
-        <div class="field"><label><span>Notas do Mestre</span></label><textarea id="pin-n" rows="3" placeholder="Segredos, encontros, tesouros…">${st.pinNotes}</textarea></div>
+        <div class="field"><label><span>Título do Local</span></label><input type="text" id="pin-t" value="${escAttr(st.pinTitle)}"></div>
+        <div class="field"><label><span>Notas do Mestre</span></label><textarea id="pin-n" rows="3" placeholder="Segredos, encontros, tesouros…">${escHtml(st.pinNotes)}</textarea></div>
         <div class="row">
-          <input type="color" id="pin-c" value="${st.pinColor}">
+          <input type="color" id="pin-c" value="${escAttr(st.pinColor)}">
           <label class="row"><input type="checkbox" id="pin-ex" ${st.pinExport ? 'checked' : ''}><span>Incluir no PNG</span></label>
         </div>
-        <p style="font-size:11px;color:var(--text-muted);margin:0">Clique no mapa para fixar o marcador.</p>
+        <p style="font-size:11px;color:var(--text-muted);margin:0">Clique dentro do mapa para fixar o marcador.</p>
       </div>
     `;
     body.querySelectorAll('[data-pic]').forEach((b) => { b.onclick = () => { store.set({ pinIcon: b.dataset.pic }); renderSidebar(); }; });
@@ -1162,9 +1291,9 @@ export function renderSidebarTab(body, sidebarTab, ctx) {
 
   body.innerHTML = `
     <div class="section-card">
-      <div class="section-title"><span>Ferramenta Ativa: ${tool}</span></div>
+      <div class="section-title"><span>Ferramenta Ativa: ${escHtml(tool)}</span></div>
       <p style="font-size:12px;color:var(--text-muted);margin:0">
-        Clique ou arraste no mapa. Use <strong>Espaço + arraste</strong> e <strong>Roda do mouse</strong> para navegar.
+        Clique ou arraste dentro do mapa. Use <strong>Espaço + arraste</strong> e <strong>Roda do mouse</strong> para navegar.
       </p>
     </div>
   `;

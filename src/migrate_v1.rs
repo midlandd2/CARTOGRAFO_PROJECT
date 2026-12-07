@@ -157,6 +157,9 @@ pub fn convert_v1_to_v2(v1: &Value, new_map_id: &str, store: &DataStore) -> Resu
                         tint_strength: 0.0,
                         blend_mode: "source-over".into(),
                         shadow: ShadowConfig::default(),
+                        ground_blend: 0.38,
+                        contact_shadow: 0.55,
+                        base_feather: 0.25,
                     }
                 }
                 "text" => {

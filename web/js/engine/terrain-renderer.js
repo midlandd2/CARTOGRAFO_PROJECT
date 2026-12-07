@@ -89,6 +89,7 @@ function drawRhumbLines(ctx, w, h) {
 export class TerrainCompositor {
   constructor() {
     this.cache = new Map();
+    this.sampleCache = new Map();
     this._dfCanvas = null;
     this._maskWork = null;
     this._landWork = null;
@@ -97,6 +98,30 @@ export class TerrainCompositor {
 
   clear() {
     this.cache.clear();
+    this.sampleCache.clear();
+  }
+
+  /** Amostra a cor média composta do terreno em (x, y) usando um buffer leve 0.2x em cache. */
+  sampleTerrainColor(layerId, x, y, width, height) {
+    const entry = this.cache.get(layerId);
+    if (!entry?.canvas) return null;
+    let sc = this.sampleCache.get(layerId);
+    if (!sc || sc.key !== entry.key) {
+      const sw = Math.max(32, Math.round(width * 0.2));
+      const sh = Math.max(20, Math.round(height * 0.2));
+      const c = sc?.canvas || makeOffscreen(sw, sh);
+      c.width = sw;
+      c.height = sh;
+      const g = c.getContext('2d', { willReadFrequently: true });
+      g.drawImage(entry.canvas, 0, 0, sw, sh);
+      const data = g.getImageData(0, 0, sw, sh).data;
+      sc = { key: entry.key, canvas: c, sw, sh, data };
+      this.sampleCache.set(layerId, sc);
+    }
+    const sx = Math.max(0, Math.min(sc.sw - 1, Math.floor((x / Math.max(1, width)) * sc.sw)));
+    const sy = Math.max(0, Math.min(sc.sh - 1, Math.floor((y / Math.max(1, height)) * sc.sh)));
+    const idx = (sy * sc.sw + sx) * 4;
+    return [sc.data[idx], sc.data[idx + 1], sc.data[idx + 2]];
   }
 
   _ensureSize(c, w, h) {
