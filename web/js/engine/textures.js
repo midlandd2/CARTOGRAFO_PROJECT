@@ -40,6 +40,8 @@ export const ATLAS_STYLES = [
     rhumbLines: false,
     frameStyle: 'ornate',
     compassStyle: 'classic',
+    hillshadeStrength: 0.32,
+    hillshadeAngle: 315,
     filters: { paperGrain: 0.28, vignette: 0.24, warmth: 0.14, saturation: 1.04, contrast: 1.04, clouds: 0.10 },
   },
   {
@@ -59,6 +61,8 @@ export const ATLAS_STYLES = [
     rhumbLines: true,
     frameStyle: 'ornate',
     compassStyle: 'nautical',
+    hillshadeStrength: 0.24,
+    hillshadeAngle: 315,
     filters: { paperGrain: 0.45, vignette: 0.38, warmth: 0.48, saturation: 0.72, contrast: 1.08, clouds: 0.04 },
   },
   {
@@ -78,6 +82,8 @@ export const ATLAS_STYLES = [
     rhumbLines: false,
     frameStyle: 'parchment',
     compassStyle: 'classic',
+    hillshadeStrength: 0.28,
+    hillshadeAngle: 315,
     filters: { paperGrain: 0.18, vignette: 0.14, warmth: 0.04, saturation: 1.22, contrast: 1.05, clouds: 0.14 },
   },
   {
@@ -97,6 +103,8 @@ export const ATLAS_STYLES = [
     rhumbLines: false,
     frameStyle: 'ornate',
     compassStyle: 'minimal',
+    hillshadeStrength: 0.48,
+    hillshadeAngle: 300,
     filters: { paperGrain: 0.34, vignette: 0.46, warmth: -0.05, saturation: 0.85, contrast: 1.15, clouds: 0.18 },
   },
   {
@@ -116,6 +124,8 @@ export const ATLAS_STYLES = [
     rhumbLines: true,
     frameStyle: 'parchment',
     compassStyle: 'nautical',
+    hillshadeStrength: 0.22,
+    hillshadeAngle: 315,
     filters: { paperGrain: 0.16, vignette: 0.15, warmth: 0.08, saturation: 1.16, contrast: 1.03, clouds: 0.12 },
   },
   {
@@ -135,6 +145,8 @@ export const ATLAS_STYLES = [
     rhumbLines: false,
     frameStyle: 'minimal',
     compassStyle: 'minimal',
+    hillshadeStrength: 0.15,
+    hillshadeAngle: 315,
     filters: { paperGrain: 0.10, vignette: 0.08, warmth: 0.0, saturation: 1.0, contrast: 1.02, clouds: 0.0 },
   },
 ];

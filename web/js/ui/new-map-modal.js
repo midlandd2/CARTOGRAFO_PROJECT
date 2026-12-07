@@ -39,6 +39,8 @@ export async function applyStyleAndWorldToMap(mapId, { styleId, startMode, world
       rhumbLines: style.rhumbLines,
       landBaseTexture: style.landBaseTexture,
       oceanTexture: style.oceanTexture,
+      hillshadeStrength: style.hillshadeStrength ?? 0.32,
+      hillshadeAngle: style.hillshadeAngle ?? 315,
     };
     const r1 = await api.postOp(mapId, {
       opId: `sty-tl-${Date.now()}`,
@@ -211,6 +213,7 @@ export function openNewMapModal({ initialTab = 'atlas', chunks, onOpenMap }) {
                 <div class="row wrap" style="gap:10px">
                   <label class="row"><input type="checkbox" id="wg-bio" ${worldParams.autoBiomes ? 'checked' : ''}><span>Biomas</span></label>
                   <label class="row"><input type="checkbox" id="wg-riv" ${worldParams.autoRivers ? 'checked' : ''}><span>Rios</span></label>
+                  <label class="row"><input type="checkbox" id="wg-road" ${worldParams.autoRoads ? 'checked' : ''}><span>Estradas A*</span></label>
                   <label class="row"><input type="checkbox" id="wg-sym" ${worldParams.autoSymbols ? 'checked' : ''}><span>Montanhas, Florestas & Cidades</span></label>
                   <label class="row"><input type="checkbox" id="wg-lbl" ${worldParams.autoLabels ? 'checked' : ''}><span>Rótulos</span></label>
                 </div>
@@ -268,6 +271,7 @@ export function openNewMapModal({ initialTab = 'atlas', chunks, onOpenMap }) {
         bindSlider('#wg-relief', 'relief');
         body.querySelector('#wg-bio').onchange = (e) => { worldParams.autoBiomes = e.target.checked; updatePrev(); };
         body.querySelector('#wg-riv').onchange = (e) => { worldParams.autoRivers = e.target.checked; };
+        body.querySelector('#wg-road').onchange = (e) => { worldParams.autoRoads = e.target.checked; };
         body.querySelector('#wg-sym').onchange = (e) => { worldParams.autoSymbols = e.target.checked; };
         body.querySelector('#wg-lbl').onchange = (e) => { worldParams.autoLabels = e.target.checked; };
       }

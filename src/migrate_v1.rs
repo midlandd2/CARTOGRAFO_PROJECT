@@ -188,6 +188,7 @@ pub fn convert_v1_to_v2(v1: &Value, new_map_id: &str, store: &DataStore) -> Resu
                         rotation: o["rotation"].as_f64().unwrap_or(0.0),
                         curve_radius: 0.0,
                         banner_style: "none".into(),
+                        path_points: None,
                     }
                 }
                 "path" => {

@@ -28,6 +28,10 @@ export function createEditorStore(initial = {}) {
     autoGround: true,
     protectRivers: true,
 
+    erosionBias: 0,
+    textMode: 'point',
+    roadAutoBridges: true,
+
     stampPathSpacing: 54,
     stampPathAlign: false,
     stampPathJitter: 6,

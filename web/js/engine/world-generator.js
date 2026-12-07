@@ -1,7 +1,9 @@
 import { fbm2D, ridged2D, warpedFbm2D } from './noise.js';
 import { mulberry32 } from './prng.js';
 import { getAtlasStyle, getTextureCanvas, resolveTextureId } from './textures.js';
-import { distanceToSegment } from './geometry.js';
+import { distanceToSegment, clamp } from './geometry.js';
+import { buildCostGridFromWorld, findSettlementHubs, planRoadNetwork } from '../tools/road-planner.js';
+import { makeRiverLabelSpline } from './spline-text.js';
 
 export const WORLD_ARCHETYPES = [
   { id: 'continent', name: 'Continente Clássico', desc: 'Grande massa continental central com baías e ilhas costeiras.' },
@@ -21,6 +23,7 @@ export const DEFAULT_WORLD_PARAMS = {
   relief: 0.62,
   autoBiomes: true,
   autoRivers: true,
+  autoRoads: true,
   autoSymbols: true,
   autoLabels: true,
 };
@@ -335,17 +338,20 @@ function generateSymbolsAndLabels(grid, gw, gh, width, height, params, layerId, 
     return grid[gy * gw + gx];
   };
 
-  const canPlace = (x, y, minDist, allowWater = false) => {
+  const canPlace = (x, y, minDist, allowWater = false, kind = 'nature') => {
     if (!allowWater && rivers.length && isNearAnyRiver(rivers, x, y, 22)) return false;
     for (const o of occupied) {
-      if (Math.hypot(o.x - x, o.y - y) < Math.max(minDist, o.r)) return false;
+      const req = (kind === 'settlement' && o.kind !== 'settlement')
+        ? Math.min(minDist, 52)
+        : Math.max(minDist, o.r);
+      if (Math.hypot(o.x - x, o.y - y) < req) return false;
     }
     return true;
   };
 
-  const pushSym = (packId, assetId, x, y, size, minDist, allowWater = false) => {
-    if (!canPlace(x, y, minDist, allowWater)) return false;
-    occupied.push({ x, y, r: minDist });
+  const pushSym = (packId, assetId, x, y, size, minDist, allowWater = false, kind = 'nature') => {
+    if (!canPlace(x, y, minDist, allowWater, kind)) return false;
+    occupied.push({ x, y, r: minDist, kind });
     objects.push({
       id: `gen_${objects.length}_${Math.floor(rng() * 1e6)}`,
       type: 'symbol',
@@ -384,11 +390,34 @@ function generateSymbolsAndLabels(grid, gw, gh, width, height, params, layerId, 
         const asset = c.elevation > 0.29 || c.temperature < 0.34 ? 'snowmountain' : (rng() > 0.42 ? 'mountain' : 'ridge');
         if (pushSym('core-atlas', asset, wx, wy, Math.round(84 + rng() * 30), 58)) mtnCount++;
       } else if (c.elevation > 0.13 && hillCount < 22 && rng() > 0.35) {
-        if (pushSym('core-atlas', c.biome === 'grass_lush' ? 'greenhills' : 'hill', wx, wy, Math.round(74 + rng() * 20), 66)) hillCount++;
+        if (pushSym('core-atlas', c.biome === 'grass_lush' ? 'greenhills' : 'hill', wx, wy, Math.round(74 + rng() * 20), 62)) hillCount++;
       }
     }
 
-    // 2. Florestas, desertos e pântanos por bioma
+    // 2. Cidades, portos, vilas e ruínas estratégicas (antes das florestas para garantir malha urbana e estradas A*)
+    let capitals = 0;
+    let harbors = 0;
+    let villages = 0;
+    let ruins = 0;
+    for (let i = 0; i < 650 && (capitals < 1 || harbors < 2 || villages < 4 || ruins < 2); i++) {
+      const wx = 100 + rng() * (width - 200);
+      const wy = 100 + rng() * (height - 200);
+      const c = cellAt(wx, wy);
+      if (!c.isLand || c.elevation > 0.15) continue;
+      if (c.elevation < 0.055 && harbors < 2) {
+        if (pushSym('core-atlas', 'harbor', wx, wy, 86, 130, false, 'settlement')) harbors++;
+      } else if (capitals < 1 && c.elevation >= 0.04 && c.elevation < 0.145) {
+        if (pushSym('atlas-extended', 'imperial-capital', wx, wy, 108, 145, false, 'settlement')) capitals++;
+      } else if (villages < 4 && c.elevation < 0.135) {
+        const asset = rng() > 0.72 ? 'castle' : 'village';
+        if (pushSym('core-atlas', asset, wx, wy, asset === 'castle' ? 92 : 70, 130, false, 'settlement')) villages++;
+      } else if (ruins < 2) {
+        const ext = rng() > 0.5;
+        if (pushSym(ext ? 'atlas-extended' : 'core-atlas', ext ? 'wizard-tower' : 'ruin', wx, wy, 76, 130, false, 'settlement')) ruins++;
+      }
+    }
+
+    // 3. Florestas, desertos e pântanos por bioma (preenchendo espaços livres em volta das cidades)
     let bioCount = 0;
     for (let i = 0; i < 520 && bioCount < 58; i++) {
       const wx = 80 + rng() * (width - 160);
@@ -402,29 +431,6 @@ function generateSymbolsAndLabels(grid, gw, gh, width, height, params, layerId, 
         if (pushSym('core-atlas', rng() > 0.85 ? 'oasis' : 'dune', wx, wy, Math.round(76 + rng() * 26), 68)) bioCount++;
       } else if (c.biome === 'swamp_mire' && rng() > 0.4) {
         if (pushSym('core-atlas', 'mangrove', wx, wy, Math.round(66 + rng() * 20), 56)) bioCount++;
-      }
-    }
-
-    // 3. Cidades, portos, vilas e ruínas estratégicas
-    let capitals = 0;
-    let harbors = 0;
-    let villages = 0;
-    let ruins = 0;
-    for (let i = 0; i < 600 && (capitals < 1 || harbors < 2 || villages < 4 || ruins < 2); i++) {
-      const wx = 120 + rng() * (width - 240);
-      const wy = 120 + rng() * (height - 240);
-      const c = cellAt(wx, wy);
-      if (!c.isLand || c.elevation > 0.16) continue;
-      if (c.elevation < 0.05 && harbors < 2 && canPlace(wx, wy, 180)) {
-        if (pushSym('core-atlas', 'harbor', wx, wy, 86, 150)) harbors++;
-      } else if (capitals < 1 && c.elevation > 0.05 && c.elevation < 0.14 && canPlace(wx, wy, 140)) {
-        if (pushSym('atlas-extended', 'imperial-capital', wx, wy, 108, 150)) capitals++;
-      } else if (villages < 4 && c.elevation < 0.13 && canPlace(wx, wy, 160)) {
-        const asset = rng() > 0.72 ? 'castle' : 'village';
-        if (pushSym('core-atlas', asset, wx, wy, asset === 'castle' ? 92 : 70, 140)) villages++;
-      } else if (ruins < 2 && canPlace(wx, wy, 170)) {
-        const ext = rng() > 0.5;
-        if (pushSym(ext ? 'atlas-extended' : 'core-atlas', ext ? 'wizard-tower' : 'ruin', wx, wy, 76, 140)) ruins++;
       }
     }
 
@@ -478,6 +484,12 @@ function generateSymbolsAndLabels(grid, gw, gh, width, height, params, layerId, 
     }
     const seaPos = findDeepestSeaLabelPos(grid, gw, gh, width, height);
     if (seaPos) {
+      const seaSpan = Math.min(width * 0.14, 150);
+      const seaSpline = [
+        { x: clamp(Math.round(seaPos.x - seaSpan), 24, width - 24), y: clamp(Math.round(seaPos.y + 12), 24, height - 24) },
+        { x: clamp(seaPos.x, 24, width - 24), y: clamp(Math.round(seaPos.y - 14), 24, height - 24) },
+        { x: clamp(Math.round(seaPos.x + seaSpan), 24, width - 24), y: clamp(Math.round(seaPos.y + 8), 24, height - 24) },
+      ];
       objects.push({
         id: `lbl_sea_${seed}`,
         type: 'text',
@@ -498,10 +510,50 @@ function generateSymbolsAndLabels(grid, gw, gh, width, height, params, layerId, 
         letterSpacing: 2,
         lineHeight: 1.2,
         align: 'center',
-        rotation: -6,
-        curveRadius: 420,
+        rotation: 0,
+        curveRadius: 0,
         bannerStyle: 'none',
+        pathPoints: seaSpline,
       });
+    }
+
+    if (rivers.length > 0) {
+      const longestRiver = [...rivers].sort((a, b) => (b.points?.length || 0) - (a.points?.length || 0))[0];
+      const rawSpline = longestRiver?.points?.length >= 5 ? makeRiverLabelSpline(longestRiver.points, 15) : null;
+      if (rawSpline?.length >= 2) {
+        const clampedSpline = rawSpline.map((p) => ({
+          x: clamp(p.x, 24, width - 24),
+          y: clamp(p.y, 24, height - 24),
+        }));
+        const cx = Math.round(clampedSpline.reduce((s, p) => s + p.x, 0) / clampedSpline.length);
+        const cy = Math.round(clampedSpline.reduce((s, p) => s + p.y, 0) / clampedSpline.length);
+        const riverNames = ['Rio Prateado', 'Rio Dourado', 'Rio das Névoas', 'Rio Veloz', 'Rio Serpente'];
+        objects.push({
+          id: `lbl_riv_${seed}`,
+          type: 'text',
+          layerId,
+          hidden: false,
+          locked: false,
+          text: riverNames[Math.abs(seed) % riverNames.length],
+          x: cx,
+          y: cy,
+          fontFamily: "'Cormorant Garamond', Georgia, serif",
+          fontWeight: '600',
+          italic: true,
+          size: Math.round(Math.max(15, width * 0.0105)),
+          color: '#254a56',
+          outlineColor: 'rgba(235, 246, 248, 0.78)',
+          outlineWidth: 2.5,
+          shadow: { on: false, blur: 3, offsetX: 0, offsetY: 1, color: 'rgba(0,0,0,0.22)' },
+          letterSpacing: 1.5,
+          lineHeight: 1.2,
+          align: 'center',
+          rotation: 0,
+          curveRadius: 0,
+          bannerStyle: 'none',
+          pathPoints: clampedSpline,
+        });
+      }
     }
   }
 
@@ -526,7 +578,31 @@ export function generateWorldData(width, height, params = {}, layerId = 'main', 
   const rivers = p.autoRivers ? generateRiversFromField(grid, gw, gh, width, height, seed, 6) : [];
   for (const r of rivers) r.layerId = layerId;
   const symAndLabels = generateSymbolsAndLabels(grid, gw, gh, width, height, p, layerId, rivers);
-  const objects = [...rivers, ...symAndLabels];
+  let roads = [];
+  let bridges = [];
+  if (p.autoRoads && p.autoSymbols) {
+    const hubs = findSettlementHubs(symAndLabels);
+    if (hubs.length >= 2) {
+      const costGrid = buildCostGridFromWorld(grid, gw, gh, width, height, rivers);
+      const elevGrid = Float32Array.from(grid, (c) => c.elevation);
+      const planned = planRoadNetwork({
+        hubs,
+        costGrid,
+        gw,
+        gh,
+        width,
+        height,
+        rivers,
+        elevGrid,
+        layerId,
+        includeBridges: true,
+        seed,
+      });
+      roads = planned.roads;
+      bridges = planned.bridges;
+    }
+  }
+  const objects = [...rivers, ...roads, ...symAndLabels, ...bridges];
 
   if (typeof document === 'undefined') {
     return { grid, gw, gh, objects, maskCanvas: null, paintCanvas: null, waterCanvas: null };

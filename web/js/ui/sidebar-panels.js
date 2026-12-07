@@ -5,6 +5,8 @@ import {
   registerCustomTexture,
 } from '../engine/textures.js';
 import { computeTravelMetrics } from '../tools/ruler.js';
+import { makeDefaultTextSpline, makeRiverLabelSpline } from '../engine/spline-text.js';
+import { clamp } from '../engine/geometry.js';
 import { escHtml, escAttr } from './escape.js';
 import { showToast } from './toast.js';
 
@@ -159,6 +161,8 @@ function renderSelectInspector(body, st, ctx) {
       </div>
     `;
   } else if (obj.type === 'text') {
+    const hasRiver = (st.doc.objects || []).some((o) => o.type === 'path' && o.preset === 'river' && (o.points?.length || 0) >= 2);
+    const hasSpline = (obj.pathPoints?.length || 0) >= 2;
     specificHtml = `
       <div class="section-card">
         <div class="section-title"><span>Rótulo Cartográfico</span></div>
@@ -170,24 +174,31 @@ function renderSelectInspector(body, st, ctx) {
             <input type="range" id="in-tsize" min="10" max="96" value="${Math.round(obj.size || 24)}">
           </div>
           <div class="field"><label><span>Curvatura</span><span>${Math.round(obj.curveRadius || 0)}</span></label>
-            <input type="range" id="in-curve" min="-600" max="600" step="20" value="${Math.round(obj.curveRadius || 0)}">
+            <input type="range" id="in-curve" min="-600" max="600" step="20" value="${Math.round(obj.curveRadius || 0)}" ${hasSpline ? 'disabled' : ''}>
           </div>
           <div class="field"><label><span>Espaçamento</span><span>${obj.letterSpacing || 0}</span></label>
             <input type="range" id="in-ls" min="0" max="12" step="0.5" value="${obj.letterSpacing || 0}">
           </div>
           <div class="field"><label><span>Rotação</span><span>${Math.round(obj.rotation || 0)}°</span></label>
-            <input type="range" id="in-rot" min="-180" max="180" value="${Math.round(obj.rotation || 0)}">
+            <input type="range" id="in-rot" min="-180" max="180" value="${Math.round(obj.rotation || 0)}" ${hasSpline ? 'disabled' : ''}>
           </div>
         </div>
         <div class="row wrap">
           <label class="row"><span style="font-size:11px">Texto</span><input type="color" id="in-col" value="${escAttr(obj.color || '#3c2b19')}"></label>
-          <select id="in-banner" class="grow">
+          <select id="in-banner" class="grow" ${hasSpline ? 'disabled' : ''}>
             <option value="none" ${obj.bannerStyle === 'none' ? 'selected' : ''}>Sem faixa</option>
             <option value="ribbon" ${obj.bannerStyle === 'ribbon' ? 'selected' : ''}>Pergaminho</option>
             <option value="plaque" ${obj.bannerStyle === 'plaque' ? 'selected' : ''}>Placa escura</option>
           </select>
           <button type="button" class="btn sm ${obj.italic ? 'portal' : ''}" id="in-ital">I</button>
         </div>
+        <div class="row wrap" style="margin-top:6px">
+          ${hasSpline
+            ? `<button type="button" class="btn sm grow" id="in-spline-off">↩ Voltar para Reto</button>`
+            : `<button type="button" class="btn sm grow portal" id="in-spline-on">〰 Converter em Curva Spline</button>`}
+          ${hasRiver ? `<button type="button" class="btn sm grow" id="in-spline-river">〰 Acompanhar Rio Próximo</button>` : ''}
+        </div>
+        ${hasSpline ? `<p style="font-size:11px;color:var(--text-muted);margin:4px 0 0">Arraste os pontos verdes da spline no mapa ou clique nos pontos laranja para adicionar vértices.</p>` : ''}
       </div>
     `;
   } else if (obj.type === 'path') {
@@ -214,6 +225,9 @@ function renderSelectInspector(body, st, ctx) {
     specificHtml = `
       <div class="section-card">
         <div class="section-title"><span>Região / Território</span></div>
+        <div class="field"><label><span>Nome da Região (para Máscaras)</span></label>
+          <input type="text" id="in-pname" value="${escAttr(obj.name || '')}" placeholder="Ex.: Reino do Norte">
+        </div>
         <div class="grid-2col">
           <div class="field"><label><span>Opacidade</span><span>${Math.round((obj.fillOpacity ?? 0.35) * 100)}%</span></label>
             <input type="range" id="in-fo" min="0.05" max="0.9" step="0.05" value="${obj.fillOpacity ?? 0.35}">
@@ -303,6 +317,36 @@ function renderSelectInspector(body, st, ctx) {
     body.querySelector('#in-col').onchange = (e) => patchObj({ color: e.target.value });
     body.querySelector('#in-banner').onchange = (e) => patchObj({ bannerStyle: e.target.value });
     body.querySelector('#in-ital').onclick = () => patchObj({ italic: !obj.italic }).then(renderSidebar);
+    body.querySelector('#in-spline-on')?.addEventListener('click', () => {
+      const span = Math.max(140, (obj.text?.length || 6) * (obj.size || 22) * 0.72);
+      const pts = makeDefaultTextSpline(obj.x, obj.y, span, -26).map((p) => ({
+        x: clamp(p.x, 12, st.doc.width - 12),
+        y: clamp(p.y, 12, st.doc.height - 12),
+      }));
+      patchObj({ pathPoints: pts, curveRadius: 0, rotation: 0 }).then(renderSidebar);
+    });
+    body.querySelector('#in-spline-off')?.addEventListener('click', () => patchObj({ pathPoints: null }).then(renderSidebar));
+    body.querySelector('#in-spline-river')?.addEventListener('click', () => {
+      const rivers = (st.doc.objects || []).filter((o) => o.type === 'path' && o.preset === 'river' && (o.points?.length || 0) >= 2);
+      if (!rivers.length) return;
+      let nearest = rivers[0];
+      let bestDist = Infinity;
+      for (const r of rivers) {
+        for (const p of r.points) {
+          const d = Math.hypot(p.x - obj.x, p.y - obj.y);
+          if (d < bestDist) { bestDist = d; nearest = r; }
+        }
+      }
+      const rawSpline = makeRiverLabelSpline(nearest.points, 16);
+      if (!rawSpline?.length) return;
+      const pts = rawSpline.map((p) => ({
+        x: clamp(p.x, 16, st.doc.width - 16),
+        y: clamp(p.y, 16, st.doc.height - 16),
+      }));
+      const cx = Math.round(pts.reduce((s, p) => s + p.x, 0) / pts.length);
+      const cy = Math.round(pts.reduce((s, p) => s + p.y, 0) / pts.length);
+      patchObj({ pathPoints: pts, x: cx, y: cy, curveRadius: 0, rotation: 0 }).then(renderSidebar);
+    });
   } else if (obj.type === 'path') {
     body.querySelector('#in-pw').onchange = (e) => patchObj({ width: Number(e.target.value) });
     body.querySelector('#in-op').onchange = (e) => patchObj({ opacity: Number(e.target.value) });
@@ -310,6 +354,7 @@ function renderSelectInspector(body, st, ctx) {
     body.querySelector('#in-sm').onchange = (e) => patchObj({ smooth: e.target.checked });
     body.querySelector('#in-rev').onclick = () => patchObj({ points: [...(obj.points || [])].reverse() });
   } else if (obj.type === 'polygon') {
+    body.querySelector('#in-pname').onchange = (e) => patchObj({ name: e.target.value.trim() || null });
     body.querySelector('#in-fo').onchange = (e) => patchObj({ fillOpacity: Number(e.target.value) });
     body.querySelector('#in-sw').onchange = (e) => patchObj({ strokeWidth: Number(e.target.value) });
     body.querySelector('#in-fc').onchange = (e) => patchObj({ fillColor: e.target.value });
@@ -332,6 +377,7 @@ function renderSelectInspector(body, st, ctx) {
       id: `${obj.type.slice(0, 3)}_${Date.now()}`,
       ...(obj.x != null ? { x: Math.min(st.doc.width, obj.x + 28), y: Math.min(st.doc.height, obj.y + 28) } : {}),
       ...(obj.points ? { points: obj.points.map((p) => ({ ...p, x: Math.min(st.doc.width, p.x + 28), y: Math.min(st.doc.height, p.y + 28) })) } : {}),
+      ...(obj.pathPoints ? { pathPoints: obj.pathPoints.map((p) => ({ ...p, x: Math.min(st.doc.width, p.x + 28), y: Math.min(st.doc.height, p.y + 28) })) } : {}),
     };
     await commands.applyLocal('obj.add', { object: clone });
     store.set({ selectedIds: new Set([clone.id]) });
@@ -423,6 +469,12 @@ export function renderSidebarTab(body, sidebarTab, ctx) {
           </div>
           <div class="field"><label><span>Hachura Costeira</span><span>${Math.round((tc.hatchStrength ?? 0.15) * 100)}%</span></label>
             <input type="range" id="st-hs" min="0" max="1" step="0.05" value="${tc.hatchStrength ?? 0.15}">
+          </div>
+          <div class="field"><label><span>Relevo Direcional</span><span>${Math.round((tc.hillshadeStrength ?? 0.32) * 100)}%</span></label>
+            <input type="range" id="st-hsstr" min="0" max="1" step="0.05" value="${tc.hillshadeStrength ?? 0.32}">
+          </div>
+          <div class="field"><label><span>Ângulo da Luz</span><span>${Math.round(tc.hillshadeAngle ?? 315)}°</span></label>
+            <input type="range" id="st-hsang" min="0" max="360" step="15" value="${Math.round(tc.hillshadeAngle ?? 315)}">
           </div>
           <div class="field"><label><span>Cor da Tinta</span></label>
             <input type="color" id="st-ccol" value="${escAttr(tc.coastColor || '#433422')}">
@@ -525,6 +577,7 @@ export function renderSidebarTab(body, sidebarTab, ctx) {
             rippleCount: s.rippleCount, innerBevel: s.innerBevel, shoreGlow: s.shoreGlow,
             hatchStrength: s.hatchStrength, rhumbLines: s.rhumbLines,
             landBaseTexture: s.landBaseTexture, oceanTexture: s.oceanTexture,
+            hillshadeStrength: s.hillshadeStrength ?? 0.32, hillshadeAngle: s.hillshadeAngle ?? 315,
           });
         }
         await commands.applyLocal('doc.meta', {
@@ -539,20 +592,65 @@ export function renderSidebarTab(body, sidebarTab, ctx) {
     body.querySelector('#st-ocean').onchange = (e) => patchTc({ oceanTexture: e.target.value });
     body.querySelector('#st-land').onchange = (e) => patchTc({ landBaseTexture: e.target.value });
     body.querySelector('#st-cstyle').onchange = (e) => patchTc({ coastStyle: e.target.value });
-    body.querySelector('#st-cw').onchange = (e) => patchTc({ coastWidth: Number(e.target.value) });
-    body.querySelector('#st-rc').onchange = (e) => patchTc({ rippleCount: Number(e.target.value) });
-    body.querySelector('#st-sg').onchange = (e) => patchTc({ shoreGlow: Number(e.target.value) });
-    body.querySelector('#st-ib').onchange = (e) => patchTc({ innerBevel: Number(e.target.value) });
-    body.querySelector('#st-hs').onchange = (e) => patchTc({ hatchStrength: Number(e.target.value) });
+
+    const bindTcRange = (sel, key, fmt) => {
+      const el = body.querySelector(sel);
+      if (!el) return;
+      const updateLbl = (v) => {
+        const sp = el.previousElementSibling?.querySelector('span:last-child');
+        if (sp) sp.textContent = fmt(v);
+      };
+      el.oninput = (e) => {
+        const v = Number(e.target.value);
+        updateLbl(v);
+        if (tl) {
+          tl.terrainConfig = { ...(tl.terrainConfig || {}), [key]: v };
+          requestDraw();
+        }
+      };
+      el.onchange = (e) => {
+        const v = Number(e.target.value);
+        updateLbl(v);
+        patchTc({ [key]: v });
+      };
+    };
+
+    const bindStyleRange = (sel, key, fmt) => {
+      const el = body.querySelector(sel);
+      if (!el) return;
+      const updateLbl = (v) => {
+        const sp = el.previousElementSibling?.querySelector('span:last-child');
+        if (sp) sp.textContent = fmt(v);
+      };
+      el.oninput = (e) => {
+        const v = Number(e.target.value);
+        updateLbl(v);
+        st.doc.atmosphere = { ...(st.doc.atmosphere || {}), style: { ...f, [key]: v } };
+        requestDraw();
+      };
+      el.onchange = (e) => {
+        const v = Number(e.target.value);
+        updateLbl(v);
+        patchStyle({ [key]: v });
+      };
+    };
+
+    bindTcRange('#st-cw', 'coastWidth', (v) => String(v));
+    bindTcRange('#st-rc', 'rippleCount', (v) => String(v));
+    bindTcRange('#st-sg', 'shoreGlow', (v) => `${Math.round(v * 100)}%`);
+    bindTcRange('#st-ib', 'innerBevel', (v) => `${Math.round(v * 100)}%`);
+    bindTcRange('#st-hs', 'hatchStrength', (v) => `${Math.round(v * 100)}%`);
+    bindTcRange('#st-hsstr', 'hillshadeStrength', (v) => `${Math.round(v * 100)}%`);
+    bindTcRange('#st-hsang', 'hillshadeAngle', (v) => `${Math.round(v)}°`);
     body.querySelector('#st-ccol').onchange = (e) => patchTc({ coastColor: e.target.value });
     body.querySelector('#st-rhumb').onchange = (e) => patchTc({ rhumbLines: e.target.checked });
 
-    body.querySelector('#fl-grain').onchange = (e) => patchStyle({ paperGrain: Number(e.target.value) });
-    body.querySelector('#fl-vig').onchange = (e) => patchStyle({ vignette: Number(e.target.value) });
-    body.querySelector('#fl-cld').onchange = (e) => patchStyle({ clouds: Number(e.target.value) });
-    body.querySelector('#fl-warm').onchange = (e) => patchStyle({ warmth: Number(e.target.value) });
-    body.querySelector('#fl-sat').onchange = (e) => patchStyle({ saturation: Number(e.target.value) });
-    body.querySelector('#fl-con').onchange = (e) => patchStyle({ contrast: Number(e.target.value) });
+    bindStyleRange('#fl-grain', 'paperGrain', (v) => `${Math.round(v * 100)}%`);
+    bindStyleRange('#fl-vig', 'vignette', (v) => `${Math.round(v * 100)}%`);
+    bindStyleRange('#fl-cld', 'clouds', (v) => `${Math.round(v * 100)}%`);
+    bindStyleRange('#fl-warm', 'warmth', (v) => String(Math.round(v * 100)));
+    bindStyleRange('#fl-sat', 'saturation', (v) => `${Math.round(v * 100)}%`);
+    bindStyleRange('#fl-con', 'contrast', (v) => `${Math.round(v * 100)}%`);
 
     body.querySelector('#fr-style').onchange = (e) => patchFrame({ style: e.target.value });
     body.querySelector('#fr-comp').onchange = (e) => patchFrame({ compass: { ...(fr.compass || {}), style: e.target.value } });
@@ -605,6 +703,21 @@ export function renderSidebarTab(body, sidebarTab, ctx) {
 
   if (sidebarTab === 'layers') {
     const objCount = st.doc.layers.filter((x) => x.kind === 'objects').length;
+    const clipPolys = (st.doc.objects || []).filter((o) => o.type === 'polygon' && (o.points?.length || 0) >= 3);
+    const BLEND_MODES = [
+      ['source-over', 'Normal'],
+      ['multiply', 'Multiplicar (Multiply)'],
+      ['screen', 'Tela (Screen)'],
+      ['overlay', 'Sobrepor (Overlay)'],
+      ['soft-light', 'Luz Suave (Soft Light)'],
+      ['hard-light', 'Luz Forte (Hard Light)'],
+      ['color-burn', 'Superexposição (Burn)'],
+      ['color-dodge', 'Subexposição (Dodge)'],
+      ['darken', 'Escurecer (Darken)'],
+      ['lighten', 'Clarear (Lighten)'],
+      ['color', 'Cor (Color)'],
+      ['luminosity', 'Luminosidade'],
+    ];
     body.innerHTML = `
       <div class="section-card">
         <div class="section-title">
@@ -627,12 +740,17 @@ export function renderSidebarTab(body, sidebarTab, ctx) {
                 <span style="font-size:10.5px;color:var(--text-muted)">Opac.</span>
                 <input type="range" class="grow" data-lop="${escAttr(l.id)}" min="0.1" max="1" step="0.05" value="${l.opacity ?? 1}">
                 <select data-lbm="${escAttr(l.id)}" style="width:auto;padding:2px 4px;font-size:10.5px">
-                  <option value="source-over" ${l.blendMode === 'source-over' ? 'selected' : ''}>Normal</option>
-                  <option value="multiply" ${l.blendMode === 'multiply' ? 'selected' : ''}>Multiply</option>
-                  <option value="overlay" ${l.blendMode === 'overlay' ? 'selected' : ''}>Overlay</option>
-                  <option value="screen" ${l.blendMode === 'screen' ? 'selected' : ''}>Screen</option>
+                  ${BLEND_MODES.map(([val, lbl]) => `<option value="${escAttr(val)}" ${l.blendMode === val ? 'selected' : ''}>${escHtml(lbl)}</option>`).join('')}
                 </select>
                 ${l.kind === 'objects' ? `<label class="row" style="font-size:10.5px"><input type="checkbox" data-ysort="${escAttr(l.id)}" ${l.ySort ? 'checked' : ''}><span>Y-Sort</span></label>` : ''}
+              </div>
+              <div class="row wrap" style="margin-top:6px;gap:6px">
+                <span style="font-size:10.5px;color:var(--text-muted)">Máscara:</span>
+                <select data-lclip="${escAttr(l.id)}" class="grow" style="width:auto;padding:2px 4px;font-size:10.5px">
+                  <option value="">Sem máscara</option>
+                  ${clipPolys.map((p, idx) => `<option value="${escAttr(p.id)}" ${l.clipPolygonId === p.id ? 'selected' : ''}>${escHtml(p.name || `Região #${idx + 1}`)}</option>`).join('')}
+                </select>
+                ${l.clipPolygonId ? `<label class="row" style="font-size:10.5px"><input type="checkbox" data-lcinv="${escAttr(l.id)}" ${l.clipInvert ? 'checked' : ''}><span>Inverter</span></label>` : ''}
               </div>
             ` : ''}
           </div>
@@ -687,6 +805,12 @@ export function renderSidebarTab(body, sidebarTab, ctx) {
     });
     body.querySelectorAll('[data-ysort]').forEach((chk) => {
       chk.onchange = () => commands.applyLocal('layer.patch', { id: chk.dataset.ysort, patch: { ySort: chk.checked } });
+    });
+    body.querySelectorAll('[data-lclip]').forEach((sel) => {
+      sel.onchange = () => commands.applyLocal('layer.patch', { id: sel.dataset.lclip, patch: { clipPolygonId: sel.value || null } }).then(renderSidebar);
+    });
+    body.querySelectorAll('[data-lcinv]').forEach((chk) => {
+      chk.onchange = () => commands.applyLocal('layer.patch', { id: chk.dataset.lcinv, patch: { clipInvert: chk.checked } });
     });
     body.querySelectorAll('[data-up],[data-dn]').forEach((b) => {
       b.onclick = () => {
@@ -789,11 +913,18 @@ export function renderSidebarTab(body, sidebarTab, ctx) {
     body.innerHTML = `
       <div class="section-card">
         <div class="section-title"><span>Esculpir Continentes (Máscara)</span></div>
-        <div class="row">
-          <button type="button" class="btn grow ${st.maskOp === 'land' ? 'portal' : ''}" data-mop="land">+ Terra</button>
-          <button type="button" class="btn grow ${st.maskOp === 'water' ? 'portal' : ''}" data-mop="water">− Mar</button>
-          <button type="button" class="btn grow ${st.maskOp === 'river_carve' ? 'portal' : ''}" data-mop="river_carve">〰 Escavar Canal</button>
+        <div class="grid-2col" style="gap:6px">
+          <button type="button" class="btn sm ${st.maskOp === 'land' ? 'portal' : ''}" data-mop="land">+ Terra</button>
+          <button type="button" class="btn sm ${st.maskOp === 'water' ? 'portal' : ''}" data-mop="water">− Mar</button>
+          <button type="button" class="btn sm ${st.maskOp === 'erode' ? 'portal' : ''}" data-mop="erode">⚡ Erodor</button>
+          <button type="button" class="btn sm ${st.maskOp === 'river_carve' ? 'portal' : ''}" data-mop="river_carve">〰 Canal</button>
         </div>
+        ${st.maskOp === 'erode' ? `
+          <div class="field"><label><span>Tendência Costeira</span><span>${st.erosionBias < -0.15 ? 'Fiordes' : st.erosionBias > 0.15 ? 'Penínsulas' : 'Natural'}</span></label>
+            <input type="range" id="br-ebias" min="-1" max="1" step="0.1" value="${st.erosionBias ?? 0}">
+          </div>
+          <p style="font-size:11px;color:var(--text-muted);margin:0">Arraste sobre qualquer costa existente para esculpir fiordes, enseadas e ilhotas fractais em tempo real.</p>
+        ` : ''}
         <div class="row">
           <button type="button" class="btn sm grow ${st.maskShape === 'fractal' ? 'portal' : ''}" data-msh="fractal">Costa Fractal</button>
           <button type="button" class="btn sm grow ${st.maskShape === 'circle' ? 'portal' : ''}" data-msh="circle">Círculo Liso</button>
@@ -828,6 +959,11 @@ export function renderSidebarTab(body, sidebarTab, ctx) {
       store.set({ brushRoughness: Number(e.target.value) });
       e.target.previousElementSibling.querySelector('span:last-child').textContent = `${Math.round(e.target.value * 100)}%`;
     };
+    body.querySelector('#br-ebias')?.addEventListener('input', (e) => {
+      const v = Number(e.target.value);
+      store.set({ erosionBias: v });
+      e.target.previousElementSibling.querySelector('span:last-child').textContent = v < -0.15 ? 'Fiordes' : v > 0.15 ? 'Penínsulas' : 'Natural';
+    });
     body.querySelector('#mask-fill').onclick = async () => {
       if (!tl) return;
       chunks.fillAllLand(tl.id, false);
@@ -1120,6 +1256,12 @@ export function renderSidebarTab(body, sidebarTab, ctx) {
           ${st.pathMode === 'click' ? 'Clique dentro do mapa e dê <strong>duplo-clique</strong> (ou Enter) para finalizar.' : 'Pressione e arraste no mapa para desenhar o caminho suave.'}
         </p>
       </div>
+      <div class="section-card">
+        <div class="section-title"><span>Estradas Automáticas (A*)</span></div>
+        <label class="row"><input type="checkbox" id="road-bridges" ${st.roadAutoBridges !== false ? 'checked' : ''}><span>Pontes automáticas nos rios</span></label>
+        <button type="button" class="btn primary" id="gen-roads-btn">🛤 Gerar Estradas A* entre Cidades</button>
+        <p style="font-size:11px;color:var(--text-muted);margin:0">Liga cidades, vilas, castelos e portos desviando de montanhas e mares.</p>
+      </div>
     `;
     body.querySelectorAll('[data-pm]').forEach((b) => { b.onclick = () => { store.set({ pathMode: b.dataset.pm }); renderSidebar(); }; });
     body.querySelectorAll('[data-pp]').forEach((b) => {
@@ -1131,6 +1273,8 @@ export function renderSidebarTab(body, sidebarTab, ctx) {
     });
     body.querySelector('#pa-w').oninput = (e) => { store.set({ pathWidth: Number(e.target.value) }); e.target.previousElementSibling.querySelector('span:last-child').textContent = `${e.target.value}px`; };
     body.querySelector('#pa-c').onchange = (e) => store.set({ pathColor: e.target.value });
+    body.querySelector('#road-bridges').onchange = (e) => store.set({ roadAutoBridges: e.target.checked });
+    body.querySelector('#gen-roads-btn').onclick = () => ctx.generateAutoRoads?.();
     return;
   }
 
@@ -1179,6 +1323,10 @@ export function renderSidebarTab(body, sidebarTab, ctx) {
       <div class="section-card">
         <div class="section-title"><span>Tipografia Cartográfica</span></div>
         <div class="row wrap">
+          <button type="button" class="btn sm grow ${st.textMode !== 'spline' ? 'portal' : ''}" data-tmode="point">⌖ Ponto / Arco</button>
+          <button type="button" class="btn sm grow ${st.textMode === 'spline' ? 'portal' : ''}" data-tmode="spline">〰 Curva Livre</button>
+        </div>
+        <div class="row wrap">
           ${TEXT_PRESETS.map((tp) => `<button type="button" class="btn sm ${st.textPreset === tp.id ? 'portal' : ''}" data-tp="${escAttr(tp.id)}">${escHtml(tp.name)}</button>`).join('')}
         </div>
         <div class="field"><label><span>Texto a inserir</span></label>
@@ -1216,9 +1364,16 @@ export function renderSidebarTab(body, sidebarTab, ctx) {
           <label class="row"><input type="checkbox" id="tx-it" ${st.textItalic ? 'checked' : ''}><span>Itálico</span></label>
           <label class="row"><input type="checkbox" id="tx-sh" ${st.textShadow ? 'checked' : ''}><span>Sombra</span></label>
         </div>
-        <p style="font-size:11px;color:var(--text-muted);margin:0">Clique dentro do mapa onde quiser posicionar o rótulo.</p>
+        <p style="font-size:11px;color:var(--text-muted);margin:0">
+          ${st.textMode === 'spline'
+            ? 'Arraste uma curva no mapa para dobrar o rótulo ao longo de rios, mares ou cordilheiras.'
+            : 'Clique dentro do mapa onde quiser posicionar o rótulo.'}
+        </p>
       </div>
     `;
+    body.querySelectorAll('[data-tmode]').forEach((b) => {
+      b.onclick = () => { store.set({ textMode: b.dataset.tmode }); renderSidebar(); };
+    });
     body.querySelectorAll('[data-tp]').forEach((b) => {
       b.onclick = () => {
         const tp = TEXT_PRESETS.find((x) => x.id === b.dataset.tp);

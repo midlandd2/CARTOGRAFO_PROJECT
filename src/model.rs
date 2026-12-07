@@ -170,6 +170,8 @@ fn default_inner_bevel() -> f64 { 0.45 }
 fn default_shore_glow() -> f64 { 0.55 }
 fn default_land_tex() -> String { "parchment".into() }
 fn default_ocean_tex() -> String { "ocean_classic".into() }
+fn default_hillshade_strength() -> f64 { 0.32 }
+fn default_hillshade_angle() -> f64 { 315.0 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -192,6 +194,10 @@ pub struct TerrainLayerConfig {
     pub land_base_texture: String,
     #[serde(default = "default_ocean_tex")]
     pub ocean_texture: String,
+    #[serde(default = "default_hillshade_strength")]
+    pub hillshade_strength: f64,
+    #[serde(default = "default_hillshade_angle")]
+    pub hillshade_angle: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -214,6 +220,10 @@ pub struct Layer {
     #[serde(default)]
     pub y_sort: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clip_polygon_id: Option<String>,
+    #[serde(default)]
+    pub clip_invert: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terrain_config: Option<TerrainLayerConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ambient_light: Option<AmbientLightConfig>,
@@ -230,6 +240,8 @@ impl Layer {
             opacity: 1.0,
             blend_mode: "source-over".into(),
             y_sort: false,
+            clip_polygon_id: None,
+            clip_invert: false,
             terrain_config: Some(TerrainLayerConfig {
                 checkpoint_rev: 0,
                 coast_style: "watercolor".into(),
@@ -242,6 +254,8 @@ impl Layer {
                 rhumb_lines: false,
                 land_base_texture: "parchment".into(),
                 ocean_texture: "ocean_classic".into(),
+                hillshade_strength: 0.32,
+                hillshade_angle: 315.0,
             }),
             ambient_light: None,
         }
@@ -257,6 +271,8 @@ impl Layer {
             opacity: 1.0,
             blend_mode: "source-over".into(),
             y_sort: false,
+            clip_polygon_id: None,
+            clip_invert: false,
             terrain_config: None,
             ambient_light: None,
         }
@@ -272,6 +288,8 @@ impl Layer {
             opacity: 1.0,
             blend_mode: "source-over".into(),
             y_sort: false,
+            clip_polygon_id: None,
+            clip_invert: false,
             terrain_config: None,
             ambient_light: None,
         }
@@ -287,6 +305,8 @@ impl Layer {
             opacity: 1.0,
             blend_mode: "source-over".into(),
             y_sort: false,
+            clip_polygon_id: None,
+            clip_invert: false,
             terrain_config: None,
             ambient_light: Some(AmbientLightConfig {
                 color: "#0b0e1e".into(),
@@ -477,6 +497,8 @@ pub enum MapObject {
         curve_radius: f64,
         #[serde(default = "default_none")]
         banner_style: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path_points: Option<Vec<Point2>>,
     },
     #[serde(rename_all = "camelCase")]
     Pin {
@@ -625,6 +647,7 @@ impl MapObject {
             rotation: 0.0,
             curve_radius: 0.0,
             banner_style: "none".into(),
+            path_points: None,
         }
     }
 }
@@ -754,6 +777,9 @@ pub fn validate_document(doc: &MapDocument) -> Result<(), String> {
     let mut layer_kinds = HashMap::new();
     for l in &doc.layers {
         validate_safe_id(&l.id)?;
+        if let Some(ref pid) = l.clip_polygon_id {
+            validate_safe_id(pid)?;
+        }
         if layer_kinds.insert(l.id.as_str(), l.kind.as_str()).is_some() {
             return Err("IDs de camadas duplicados.".into());
         }
@@ -788,8 +814,14 @@ pub fn validate_document(doc: &MapDocument) -> Result<(), String> {
             return Err("IDs de objetos duplicados.".into());
         }
         match o {
-            MapObject::Symbol { x, y, .. } | MapObject::Text { x, y, .. } | MapObject::Pin { x, y, .. } => {
+            MapObject::Symbol { x, y, .. } | MapObject::Pin { x, y, .. } => {
                 check_xy(*x, *y)?;
+            }
+            MapObject::Text { x, y, path_points, .. } => {
+                check_xy(*x, *y)?;
+                if let Some(pts) = path_points {
+                    for p in pts { check_xy(p.x, p.y)?; }
+                }
             }
             MapObject::Path { points, .. } => {
                 for p in points { check_xy(p.x, p.y)?; }
@@ -1192,5 +1224,48 @@ mod tests {
         let doc = create_tavern_battlemap_example("tavern-1".into());
         assert!(validate_document(&doc).is_ok());
         assert!(doc.walls.iter().any(|w| w.door == "secret"));
+    }
+
+    #[test]
+    fn spline_text_hillshade_and_clip_mask_backwards_compatible() {
+        let legacy_layer_json = serde_json::json!({
+            "id": "terrain",
+            "name": "Terreno",
+            "kind": "terrain",
+            "visible": true,
+            "locked": false,
+            "opacity": 1.0,
+            "blendMode": "source-over",
+            "terrainConfig": {
+                "coastStyle": "watercolor",
+                "coastWidth": 2.6,
+                "coastColor": "#433422",
+                "rippleCount": 3
+            }
+        });
+        let layer: Layer = serde_json::from_value(legacy_layer_json).expect("legacy layer should deserialize");
+        let tc = layer.terrain_config.unwrap();
+        assert!((tc.hillshade_strength - 0.32).abs() < 1e-6);
+        assert!((tc.hillshade_angle - 315.0).abs() < 1e-6);
+        assert!(layer.clip_polygon_id.is_none());
+        assert!(!layer.clip_invert);
+
+        let mut doc = create_blank("m3".into(), "SplineTest".into(), MapMode::Atlas, 1600, 1000);
+        doc.layers[1].clip_polygon_id = Some("reg_1".into());
+        let mut txt = MapObject::sample_text("t_spline", "main", "Rio Prata", 500.0, 500.0);
+        if let MapObject::Text { ref mut path_points, .. } = txt {
+            *path_points = Some(vec![
+                Point2 { x: 400.0, y: 480.0 },
+                Point2 { x: 500.0, y: 520.0 },
+                Point2 { x: 600.0, y: 490.0 },
+            ]);
+        }
+        doc.objects.push(txt);
+        assert!(validate_document(&doc).is_ok());
+
+        if let MapObject::Text { ref mut path_points, .. } = doc.objects[0] {
+            *path_points = Some(vec![Point2 { x: 5000.0, y: 500.0 }, Point2 { x: 600.0, y: 500.0 }]);
+        }
+        assert!(validate_document(&doc).is_err());
     }
 }

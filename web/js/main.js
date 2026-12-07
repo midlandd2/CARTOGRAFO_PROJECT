@@ -11,6 +11,7 @@ import { scatterAt } from './tools/scatter.js';
 import { sampleStampsAlongPath } from './tools/stamp-path.js';
 import { canPlaceOnTerrain } from './tools/water-guard.js';
 import { applyAutoGroundFootprint } from './tools/auto-ground.js';
+import { buildCostGridFromDocument, findSettlementHubs, planRoadNetwork } from './tools/road-planner.js';
 import { makeWallSegment, makeRoomFloorAndWalls, splitWallWithOpening } from './tools/wall-tool.js';
 import { openOmnivttModal } from './ui/omnivtt-modal.js';
 import { openProjectsModal } from './ui/projects-modal.js';
@@ -135,7 +136,11 @@ function getBrushCursorForState(st) {
       x: hoverPt.x,
       y: hoverPt.y,
       radius: st.brushSize / 2,
-      color: st.activeTool === 'mask' && st.maskOp !== 'land' ? '#ff8e72' : '#6cf0d2',
+      color: st.activeTool === 'mask' && st.maskOp === 'erode'
+        ? '#f59e0b'
+        : st.activeTool === 'mask' && st.maskOp !== 'land'
+          ? '#ff8e72'
+          : '#6cf0d2',
     };
   }
   if (st.activeTool === 'symbols') {
@@ -195,7 +200,9 @@ function drawCanvas() {
       }
     : dragState?.kind === 'stamp-path'
       ? { kind: 'stamp-path', points: dragState.points }
-      : null;
+      : dragState?.kind === 'text-spline'
+        ? { kind: 'text-spline', points: dragState.points }
+        : null;
 
   const rulerPreviewPts = st.activeTool === 'ruler' && st.rulerPoints?.length
     ? (hoverPt && isInsideMap(hoverPt, st.doc) ? [...st.rulerPoints, hoverPt] : st.rulerPoints)
@@ -399,6 +406,44 @@ function renderSidebar() {
     flushDirtyTerrain,
     setReferenceImg: (im) => { referenceImg = im; },
     openNewMap: (tab) => openNewMapModal({ initialTab: tab, chunks, onOpenMap: openMap }),
+    generateAutoRoads: async () => {
+      const st = store.get();
+      if (!st.doc) return;
+      const hubs = findSettlementHubs(st.doc.objects);
+      if (hubs.length < 2) {
+        showToast('Adicione pelo menos 2 cidades, vilas, castelos ou portos no mapa.', 'err');
+        return;
+      }
+      const tl = st.doc.layers.find((l) => l.kind === 'terrain');
+      const gw = 120;
+      const gh = Math.max(40, Math.round((gw * st.doc.height) / Math.max(1, st.doc.width)));
+      const costGrid = buildCostGridFromDocument(st.doc, chunks, tl?.id, gw, gh);
+      const rivers = (st.doc.objects || []).filter((o) => o && !o.hidden && o.type === 'path' && o.preset === 'river');
+      const existingBridges = (st.doc.objects || []).filter((o) => o && o.type === 'symbol' && o.assetId === 'stone-bridge');
+      const targetLayer = st.doc.layers.find((l) => l.id === st.activeLayerId && l.kind === 'objects')?.id
+        || st.doc.layers.find((l) => l.kind === 'objects')?.id
+        || st.activeLayerId;
+      const { roads, bridges } = planRoadNetwork({
+        hubs,
+        costGrid,
+        gw,
+        gh,
+        width: st.doc.width,
+        height: st.doc.height,
+        rivers,
+        layerId: targetLayer,
+        includeBridges: st.roadAutoBridges !== false,
+        existingBridges,
+        seed: Date.now() % 100000,
+      });
+      const added = [...roads, ...bridges];
+      if (!added.length) {
+        showToast('Nenhum caminho terrestre disponível entre as cidades.', 'err');
+        return;
+      }
+      await commands.applyLocal('obj.batchAdd', { objects: added });
+      showToast(`${roads.length} estrada(s) e ${bridges.length} ponte(s) geradas!`);
+    },
   });
 }
 
@@ -467,7 +512,7 @@ function renderUI() {
       <button type="button" class="btn" id="btn-undo" title="Desfazer (Ctrl+Z)">↶</button>
       <button type="button" class="btn" id="btn-redo" title="Refazer (Ctrl+Y)">↷</button>
       <button type="button" class="btn" id="btn-save" title="Salvar Checkpoint (Ctrl+S)">💾 Salvar</button>
-      <button type="button" class="btn" id="btn-png">⬇ PNG</button>
+      <button type="button" class="btn" id="btn-png">⬇ Exportar</button>
       <button type="button" class="btn portal" id="btn-omni">${st.embed ? '⚔ Exportar para o Omni' : '⚔ OmniVTT'}</button>
     </header>
     <div class="workspace">
@@ -639,6 +684,7 @@ function bindCanvasEvents() {
           id: `${o.type.slice(0, 3)}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
           ...(o.x != null ? { x: Math.min(st.doc.width, o.x + 28), y: Math.min(st.doc.height, o.y + 28) } : {}),
           ...(o.points ? { points: o.points.map((p) => ({ ...p, x: Math.min(st.doc.width, p.x + 28), y: Math.min(st.doc.height, p.y + 28) })) } : {}),
+          ...(o.pathPoints ? { pathPoints: o.pathPoints.map((p) => ({ ...p, x: Math.min(st.doc.width, p.x + 28), y: Math.min(st.doc.height, p.y + 28) })) } : {}),
         }));
       if (clones.length) {
         await commands.applyLocal('obj.batchAdd', { objects: clones });
@@ -729,19 +775,30 @@ function bindCanvasEvents() {
         const selObj = (st.doc.objects || []).find((o) => o.id === selId);
         const h = selObj && hitHandle(pt, selObj, st.zoom);
         if (h) {
-          if (h.type === 'vertex' && e.button === 2 && (selObj.points?.length || 0) > (selObj.type === 'polygon' ? 3 : 2)) {
-            const nextPts = selObj.points.filter((_, idx) => idx !== h.index);
-            await commands.applyLocal('obj.patch', { id: selObj.id, before: { points: structuredClone(selObj.points) }, after: { points: nextPts } });
+          const ptsKey = selObj.type === 'text' ? 'pathPoints' : 'points';
+          const curPts = selObj[ptsKey] || [];
+          const minVerts = selObj.type === 'polygon' ? 3 : 2;
+          if (h.type === 'vertex' && e.button === 2 && curPts.length > minVerts) {
+            const nextPts = curPts.filter((_, idx) => idx !== h.index);
+            const after = { [ptsKey]: nextPts };
+            const before = { [ptsKey]: structuredClone(curPts) };
+            if (ptsKey === 'pathPoints') {
+              before.x = selObj.x;
+              before.y = selObj.y;
+              after.x = Math.round(nextPts.reduce((s, p) => s + p.x, 0) / nextPts.length);
+              after.y = Math.round(nextPts.reduce((s, p) => s + p.y, 0) / nextPts.length);
+            }
+            await commands.applyLocal('obj.patch', { id: selObj.id, before, after });
             return;
           }
           if (h.type === 'vertex') {
-            dragState = { kind: 'vertex', obj: selObj, index: h.index, origPoints: structuredClone(selObj.points) };
+            dragState = { kind: 'vertex', obj: selObj, ptsKey, index: h.index, origPoints: structuredClone(curPts) };
             return;
           }
           if (h.type === 'midpoint') {
-            const orig = structuredClone(selObj.points);
-            selObj.points.splice(h.index, 0, { x: h.x, y: h.y });
-            dragState = { kind: 'vertex', obj: selObj, index: h.index, origPoints: orig };
+            const orig = structuredClone(curPts);
+            selObj[ptsKey].splice(h.index, 0, { x: h.x, y: h.y });
+            dragState = { kind: 'vertex', obj: selObj, ptsKey, index: h.index, origPoints: orig };
             requestDraw();
             return;
           }
@@ -777,6 +834,7 @@ function bindCanvasEvents() {
           ox: hit.x,
           oy: hit.y,
           origPoints: hit.points ? structuredClone(hit.points) : null,
+          origPathPoints: hit.pathPoints ? structuredClone(hit.pathPoints) : null,
         };
         renderSidebar();
       } else {
@@ -795,8 +853,9 @@ function bindCanvasEvents() {
       const stroke = {
         id: `st_${Date.now()}`,
         seed: Date.now() >>> 0,
-        mode: mode === 'river_carve' ? 'water' : mode,
+        mode: mode === 'erode' ? 'erode' : mode === 'river_carve' ? 'water' : mode,
         brushShape: mode === 'river_carve' ? 'river_carve' : st.maskShape,
+        erosionBias: st.erosionBias ?? 0,
         textureId: st.paintTextureId,
         terrain: st.paintTextureId,
         textureScale: st.textureScale,
@@ -901,6 +960,11 @@ function bindCanvasEvents() {
 
     if (st.activeTool === 'text') {
       if (!isInsideMap(pt, st.doc)) { showToast('Posicione textos dentro da área do mapa.'); return; }
+      if (st.textMode === 'spline') {
+        dragState = { kind: 'text-spline', points: [clampedPt] };
+        requestDraw();
+        return;
+      }
       const label = (st.textDraft || '').trim() || 'Nova Região';
       const obj = {
         id: `txt_${Date.now()}`,
@@ -1036,7 +1100,7 @@ function bindCanvasEvents() {
       const prev = dragState.stroke.points.at(-1);
       dragState.stroke.points.push(clampedPt);
       chunks.applyStroke(dragState.layerId, { ...dragState.stroke, points: [prev, clampedPt] });
-    } else if (dragState.kind === 'stamp-path') {
+    } else if (dragState.kind === 'stamp-path' || dragState.kind === 'text-spline') {
       const prev = dragState.points.at(-1);
       if (Math.hypot(clampedPt.x - prev.x, clampedPt.y - prev.y) > 10) dragState.points.push(clampedPt);
     } else if (dragState.kind === 'scatter-brush') {
@@ -1079,14 +1143,22 @@ function bindCanvasEvents() {
       const dy = pt.y - dragState.sy;
       if (dragState.origPoints) {
         dragState.obj.points = dragState.origPoints.map((p) => clampPoint({ x: p.x + dx, y: p.y + dy }, st.doc));
+      } else if (dragState.origPathPoints) {
+        dragState.obj.pathPoints = dragState.origPathPoints.map((p) => clampPoint({ x: p.x + dx, y: p.y + dy }, st.doc));
+        if (dragState.obj.x != null) {
+          const clamped = clampPoint({ x: dragState.ox + dx, y: dragState.oy + dy }, st.doc);
+          dragState.obj.x = clamped.x;
+          dragState.obj.y = clamped.y;
+        }
       } else if (dragState.obj.x != null) {
         const clamped = clampPoint({ x: dragState.ox + dx, y: dragState.oy + dy }, st.doc);
         dragState.obj.x = clamped.x;
         dragState.obj.y = clamped.y;
       }
     } else if (dragState.kind === 'vertex') {
-      dragState.obj.points[dragState.index].x = clampedPt.x;
-      dragState.obj.points[dragState.index].y = clampedPt.y;
+      const field = dragState.ptsKey || 'points';
+      dragState.obj[field][dragState.index].x = clampedPt.x;
+      dragState.obj[field][dragState.index].y = clampedPt.y;
     } else if (dragState.kind === 'rotate') {
       const ang = (Math.atan2(pt.y - dragState.obj.y, pt.x - dragState.obj.x) * 180) / Math.PI + 90;
       dragState.obj.rotation = Math.round(ang);
@@ -1174,6 +1246,44 @@ function bindCanvasEvents() {
         }
         await commands.applyLocal('obj.batchAdd', { objects: items });
       }
+    } else if (d.kind === 'text-spline' && d.points.length >= 2) {
+      const raw = d.points;
+      const count = Math.min(6, Math.max(3, raw.length));
+      const ctrl = [];
+      for (let i = 0; i < count; i++) {
+        const idx = Math.round((i / (count - 1)) * (raw.length - 1));
+        ctrl.push({ x: Math.round(raw[idx].x * 10) / 10, y: Math.round(raw[idx].y * 10) / 10 });
+      }
+      const cx = Math.round(ctrl.reduce((s, p) => s + p.x, 0) / ctrl.length);
+      const cy = Math.round(ctrl.reduce((s, p) => s + p.y, 0) / ctrl.length);
+      const label = (st.textDraft || '').trim() || 'Rio / Região';
+      const obj = {
+        id: `txt_${Date.now()}`,
+        type: 'text',
+        layerId: st.activeLayerId,
+        hidden: false,
+        locked: false,
+        text: label,
+        x: cx,
+        y: cy,
+        fontFamily: st.textFont,
+        fontWeight: st.textWeight,
+        italic: st.textItalic,
+        size: st.textSize,
+        color: st.textColor,
+        outlineColor: st.textOutlineColor,
+        outlineWidth: st.textOutlineWidth,
+        shadow: { on: st.textShadow, blur: 5, offsetX: 1, offsetY: 2, color: 'rgba(30,20,10,0.35)' },
+        letterSpacing: st.textSpacing,
+        lineHeight: 1.2,
+        align: 'center',
+        rotation: 0,
+        curveRadius: 0,
+        bannerStyle: 'none',
+        pathPoints: ctrl,
+      };
+      await commands.applyLocal('obj.add', { object: obj });
+      store.set({ selectedIds: new Set([obj.id]) });
     } else if (d.kind === 'crop' && d.previewRect.w >= 48 && d.previewRect.h >= 48) {
       openCropRegionModal({
         doc: st.doc,
@@ -1188,11 +1298,29 @@ function bindCanvasEvents() {
     } else if (d.kind === 'move') {
       if (d.origPoints) {
         await commands.applyLocal('obj.patch', { id: d.obj.id, before: { points: d.origPoints }, after: { points: structuredClone(d.obj.points) } });
+      } else if (d.origPathPoints) {
+        await commands.applyLocal('obj.patch', {
+          id: d.obj.id,
+          before: { x: d.ox, y: d.oy, pathPoints: d.origPathPoints },
+          after: { x: d.obj.x, y: d.obj.y, pathPoints: structuredClone(d.obj.pathPoints) },
+        });
       } else if (d.obj.x != null) {
         await commands.applyLocal('obj.patch', { id: d.obj.id, before: { x: d.ox, y: d.oy }, after: { x: d.obj.x, y: d.obj.y } });
       }
     } else if (d.kind === 'vertex') {
-      await commands.applyLocal('obj.patch', { id: d.obj.id, before: { points: d.origPoints }, after: { points: structuredClone(d.obj.points) } });
+      const field = d.ptsKey || 'points';
+      const nextPts = structuredClone(d.obj[field]);
+      const before = { [field]: d.origPoints };
+      const after = { [field]: nextPts };
+      if (field === 'pathPoints' && nextPts.length) {
+        before.x = d.obj.x;
+        before.y = d.obj.y;
+        d.obj.x = Math.round(nextPts.reduce((s, p) => s + p.x, 0) / nextPts.length);
+        d.obj.y = Math.round(nextPts.reduce((s, p) => s + p.y, 0) / nextPts.length);
+        after.x = d.obj.x;
+        after.y = d.obj.y;
+      }
+      await commands.applyLocal('obj.patch', { id: d.obj.id, before, after });
     } else if (d.kind === 'rotate') {
       await commands.applyLocal('obj.patch', { id: d.obj.id, before: { rotation: d.origRot }, after: { rotation: d.obj.rotation } });
       renderSidebar();

@@ -1,5 +1,6 @@
 import { CHUNK_SIZE } from './terrain-chunks.js';
 import { getTextureCanvas } from './textures.js';
+import { computeHillshadeRgba } from './hillshade.js';
 
 function makeOffscreen(w, h) {
   const c = document.createElement('canvas');
@@ -94,6 +95,8 @@ export class TerrainCompositor {
     this._maskWork = null;
     this._landWork = null;
     this._outlineWork = null;
+    this._hsWork = null;
+    this._hsPaintWork = null;
   }
 
   clear() {
@@ -151,6 +154,8 @@ export class TerrainCompositor {
       tc.rhumbLines ? 1 : 0,
       tc.landBaseTexture || 'parchment',
       tc.oceanTexture || 'ocean_classic',
+      tc.hillshadeStrength ?? 0.32,
+      tc.hillshadeAngle ?? 315,
       bg.kind || '',
       bg.preset || '',
       bg.color || '',
@@ -182,6 +187,8 @@ export class TerrainCompositor {
       rhumbLines: false,
       landBaseTexture: 'parchment',
       oceanTexture: 'ocean_classic',
+      hillshadeStrength: 0.32,
+      hillshadeAngle: 315,
       ...(layer.terrainConfig || {}),
     };
 
@@ -369,6 +376,38 @@ export class TerrainCompositor {
     // Pinturas de bioma aplicadas sobre o pergaminho base
     for (const ch of chunkMap.values()) {
       if (ch.paint) lctx.drawImage(ch.paint, ch.cx * CHUNK_SIZE, ch.cy * CHUNK_SIZE);
+    }
+
+    // Sombreamento direcional de relevo (hillshading)
+    const hsStr = Math.max(0, Math.min(1, tc.hillshadeStrength ?? 0.32));
+    if (hsStr > 0.02) {
+      this._hsPaintWork = this._ensureSize(this._hsPaintWork, dw, dh);
+      const hpCtx = this._hsPaintWork.getContext('2d', { willReadFrequently: true });
+      hpCtx.clearRect(0, 0, dw, dh);
+      hpCtx.drawImage(this._landWork, 0, 0, dw, dh);
+      const paintSmall = hpCtx.getImageData(0, 0, dw, dh).data;
+
+      let layerSeed = 101;
+      for (let i = 0; i < (layer.id || '').length; i++) {
+        layerSeed = ((layerSeed * 31) + layer.id.charCodeAt(i)) | 0;
+      }
+      const hsRgba = computeHillshadeRgba(signedDist, paintSmall, dw, dh, {
+        strength: hsStr,
+        angleDeg: tc.hillshadeAngle ?? 315,
+        seed: layerSeed,
+      });
+
+      this._hsWork = this._ensureSize(this._hsWork, dw, dh);
+      const hctx = this._hsWork.getContext('2d');
+      const hImg = hctx.createImageData(dw, dh);
+      hImg.data.set(hsRgba);
+      hctx.putImageData(hImg, 0, 0);
+
+      lctx.save();
+      lctx.globalCompositeOperation = 'overlay';
+      lctx.imageSmoothingEnabled = true;
+      lctx.drawImage(this._hsWork, 0, 0, w, h);
+      lctx.restore();
     }
 
     // Chanfro interno sutil para dar relevo tátil às bordas do continente

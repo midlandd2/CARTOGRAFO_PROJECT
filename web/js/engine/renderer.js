@@ -6,6 +6,7 @@ import { getTextureCanvas, getHatchPattern } from './textures.js';
 import { fbm2D } from './noise.js';
 import { distanceToPolyline, pointInPolygon, pointInRotatedBox } from './geometry.js';
 import { computeTravelMetrics } from '../tools/ruler.js';
+import { layoutTextAlongSpline } from './spline-text.js';
 
 const OCEANS = {
   teal: '#7fa1a8',
@@ -21,6 +22,17 @@ export function objectBounds(obj) {
     return { x: obj.x - w / 2, y: obj.y - h / 2, w, h };
   }
   if (obj.type === 'text') {
+    if (obj.pathPoints?.length >= 2) {
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      for (const p of obj.pathPoints) {
+        if (p.x < minX) minX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y > maxY) maxY = p.y;
+      }
+      const pad = Math.max(18, (obj.size || 22) * 1.1);
+      return { x: minX - pad, y: minY - pad, w: maxX - minX + pad * 2, h: maxY - minY + pad * 2 };
+    }
     const size = obj.size || 20;
     const lines = String(obj.text || '').split('\n');
     const maxLen = Math.max(1, ...lines.map((l) => l.length));
@@ -47,8 +59,8 @@ export function objectBounds(obj) {
 
 export function getSelectionHandles(obj, zoom = 1) {
   if (!obj) return null;
-  if (obj.type === 'path' || obj.type === 'polygon') {
-    const pts = obj.points || [];
+  if (obj.type === 'path' || obj.type === 'polygon' || (obj.type === 'text' && obj.pathPoints?.length >= 2)) {
+    const pts = obj.type === 'text' ? obj.pathPoints : (obj.points || []);
     const midpoints = [];
     const count = obj.type === 'polygon' ? pts.length : pts.length - 1;
     for (let i = 0; i < count; i++) {
@@ -56,7 +68,7 @@ export function getSelectionHandles(obj, zoom = 1) {
       const b = pts[(i + 1) % pts.length];
       midpoints.push({ index: i + 1, x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
     }
-    return { kind: 'poly', bounds: objectBounds(obj), vertices: pts, midpoints };
+    return { kind: 'poly', polyField: obj.type === 'text' ? 'pathPoints' : 'points', bounds: objectBounds(obj), vertices: pts, midpoints };
   }
   const b = objectBounds(obj);
   const cx = obj.x;
@@ -344,6 +356,9 @@ export class MapRenderer {
 
   _preciseHit(pt, obj) {
     if (!obj) return false;
+    if (obj.type === 'text' && obj.pathPoints?.length >= 2) {
+      return distanceToPolyline(pt, obj.pathPoints) <= Math.max(18, (obj.size || 22) * 0.85);
+    }
     if (obj.type === 'symbol' || obj.type === 'text') {
       const b = objectBounds(obj);
       return pointInRotatedBox(pt, obj.x, obj.y, b.w, b.h, obj.rotation || 0);
@@ -406,6 +421,11 @@ export class MapRenderer {
       previewPath = null,
       rulerPoints = null,
       cropRect = null,
+      onlyLayerId = null,
+      omitBackground = false,
+      omitFinishing = false,
+      onlyGrid = false,
+      onlyFrame = false,
     } = opts;
 
     const terrainLayer = (doc.layers || []).find((l) => l.kind === 'terrain');
@@ -416,19 +436,57 @@ export class MapRenderer {
     ctx.rect(0, 0, doc.width, doc.height);
     ctx.clip();
 
-    const bg = doc.background || {};
-    ctx.fillStyle = bg.kind === 'color' && bg.color ? bg.color : (OCEANS[bg.preset] || '#7fa1a8');
-    ctx.fillRect(0, 0, doc.width, doc.height);
+    if (onlyGrid) {
+      drawGrid(ctx, doc.width, doc.height, doc.grid);
+      ctx.restore();
+      return;
+    }
+    if (onlyFrame) {
+      drawFrameAndCompass(ctx, doc);
+      ctx.restore();
+      return;
+    }
 
-    // 2. Camadas na ordem
-    for (const layer of doc.layers || []) {
-      if (!layer.visible) continue;
-      ctx.save();
-      ctx.globalAlpha = layer.opacity ?? 1;
-      ctx.globalCompositeOperation = layer.blendMode || 'source-over';
+    if (!omitBackground) {
+      const bg = doc.background || {};
+      ctx.fillStyle = bg.kind === 'color' && bg.color ? bg.color : (OCEANS[bg.preset] || '#7fa1a8');
+      ctx.fillRect(0, 0, doc.width, doc.height);
+    }
 
+    const applyPolyClip = (targetCtx, poly, invert) => {
+      const pts = poly?.points || [];
+      if (pts.length < 3) return;
+      const tracePoly = () => {
+        if (poly.smooth) {
+          const sx = (pts[pts.length - 1].x + pts[0].x) / 2;
+          const sy = (pts[pts.length - 1].y + pts[0].y) / 2;
+          targetCtx.moveTo(sx, sy);
+          for (let i = 0; i < pts.length; i++) {
+            const c = pts[i];
+            const n = pts[(i + 1) % pts.length];
+            targetCtx.quadraticCurveTo(c.x, c.y, (c.x + n.x) / 2, (c.y + n.y) / 2);
+          }
+          targetCtx.closePath();
+        } else {
+          targetCtx.moveTo(pts[0].x, pts[0].y);
+          for (let i = 1; i < pts.length; i++) targetCtx.lineTo(pts[i].x, pts[i].y);
+          targetCtx.closePath();
+        }
+      };
+      targetCtx.beginPath();
+      if (invert) {
+        targetCtx.rect(0, 0, doc.width, doc.height);
+        tracePoly();
+        targetCtx.clip('evenodd');
+      } else {
+        tracePoly();
+        targetCtx.clip();
+      }
+    };
+
+    const drawLayerContents = (targetCtx, layer) => {
       if (layer.kind === 'terrain') {
-        this.drawTerrainLayer(ctx, doc, layer);
+        this.drawTerrainLayer(targetCtx, doc, layer);
       } else if (layer.kind === 'objects') {
         const list = (doc.objects || []).filter((o) => o.layerId === layer.id && !o.hidden && (o.type !== 'pin' || showPins || o.exportInPng));
         if (layer.ySort) {
@@ -441,38 +499,77 @@ export class MapRenderer {
             else top.push(o);
           }
           symbols.sort((a, b) => (a.y + (a.height || 64) * 0.42) - (b.y + (b.height || 64) * 0.42));
-          for (const o of ground) this.drawObject(ctx, o, doc, terrainLayer);
-          for (const o of symbols) this.drawObject(ctx, o, doc, terrainLayer);
-          for (const o of top) this.drawObject(ctx, o, doc, terrainLayer);
+          for (const o of ground) this.drawObject(targetCtx, o, doc, terrainLayer);
+          for (const o of symbols) this.drawObject(targetCtx, o, doc, terrainLayer);
+          for (const o of top) this.drawObject(targetCtx, o, doc, terrainLayer);
         } else {
-          for (const o of list) this.drawObject(ctx, o, doc, terrainLayer);
+          for (const o of list) this.drawObject(targetCtx, o, doc, terrainLayer);
         }
       } else if (layer.kind === 'walls') {
-        this.drawWallsLayer(ctx, doc, layer, showHiddenWallsOverlay);
+        this.drawWallsLayer(targetCtx, doc, layer, showHiddenWallsOverlay);
       } else if (layer.kind === 'lighting' && showLighting) {
-        drawLightingLayer(ctx, doc, layer);
+        drawLightingLayer(targetCtx, doc, layer);
       } else if (layer.kind === 'reference' && doc.reference && referenceImg && doc.reference.visible) {
         if (!opts.isExport || doc.reference.exported) {
-          this.drawReference(ctx, doc.reference, referenceImg);
+          this.drawReference(targetCtx, doc.reference, referenceImg);
         }
       }
-      ctx.restore();
+    };
+
+    // 2. Camadas na ordem (com isolamento offscreen quando blendMode / opacity / clipPolygonId exigirem)
+    for (const layer of doc.layers || []) {
+      if (!layer.visible) continue;
+      if (onlyLayerId && layer.id !== onlyLayerId) continue;
+
+      const clipPoly = layer.clipPolygonId
+        ? (doc.objects || []).find((o) => o.id === layer.clipPolygonId && o.type === 'polygon' && o.points?.length >= 3)
+        : null;
+      const needsOffscreen = !onlyLayerId && typeof document !== 'undefined' && (
+        (layer.blendMode && layer.blendMode !== 'source-over')
+        || (layer.opacity ?? 1) < 0.99
+        || !!clipPoly
+      );
+
+      if (needsOffscreen) {
+        if (!this._layerWork) this._layerWork = document.createElement('canvas');
+        if (this._layerWork.width !== doc.width || this._layerWork.height !== doc.height) {
+          this._layerWork.width = doc.width;
+          this._layerWork.height = doc.height;
+        }
+        const lctx = this._layerWork.getContext('2d');
+        lctx.clearRect(0, 0, doc.width, doc.height);
+        drawLayerContents(lctx, layer);
+
+        ctx.save();
+        if (clipPoly) applyPolyClip(ctx, clipPoly, !!layer.clipInvert);
+        ctx.globalAlpha = layer.opacity ?? 1;
+        ctx.globalCompositeOperation = layer.blendMode || 'source-over';
+        ctx.drawImage(this._layerWork, 0, 0);
+        ctx.restore();
+      } else {
+        ctx.save();
+        if (clipPoly) applyPolyClip(ctx, clipPoly, !!layer.clipInvert);
+        ctx.globalAlpha = onlyLayerId ? 1 : (layer.opacity ?? 1);
+        ctx.globalCompositeOperation = onlyLayerId ? 'source-over' : (layer.blendMode || 'source-over');
+        drawLayerContents(ctx, layer);
+        ctx.restore();
+      }
     }
 
-    if (doc.reference && referenceImg && doc.reference.visible && !doc.layers.some((l) => l.kind === 'reference')) {
+    if (!onlyLayerId && doc.reference && referenceImg && doc.reference.visible && !doc.layers.some((l) => l.kind === 'reference')) {
       if (!opts.isExport || doc.reference.exported) {
         this.drawReference(ctx, doc.reference, referenceImg);
       }
     }
 
     // 3. Pós-processamento cartográfico (Atlas)
-    if (doc.mode === 'atlas') {
+    if (doc.mode === 'atlas' && !omitFinishing && !onlyLayerId) {
       this.drawAtlasFinishingPass(ctx, doc);
     }
 
     // 4. Grade & Moldura
-    if (showGrid) drawGrid(ctx, doc.width, doc.height, doc.grid);
-    if (!opts.omitFrame) drawFrameAndCompass(ctx, doc);
+    if (showGrid && !onlyLayerId) drawGrid(ctx, doc.width, doc.height, doc.grid);
+    if (!opts.omitFrame && !onlyLayerId) drawFrameAndCompass(ctx, doc);
     ctx.restore();
 
     // 5. Seleção, Alças, Régua, Recorte Regional e Cursores (nunca na exportação)
@@ -480,7 +577,13 @@ export class MapRenderer {
       ctx.save();
       if (previewPath?.points?.length >= 2) {
         ctx.save();
-        ctx.strokeStyle = previewPath.kind === 'region' ? '#ffb547' : previewPath.kind === 'stamp-path' ? '#a3e635' : '#6cf0d2';
+        ctx.strokeStyle = previewPath.kind === 'region'
+          ? '#ffb547'
+          : previewPath.kind === 'stamp-path'
+            ? '#a3e635'
+            : previewPath.kind === 'text-spline'
+              ? '#e879f9'
+              : '#6cf0d2';
         ctx.lineWidth = Math.max(2, 3 / zoom);
         ctx.setLineDash([7 / zoom, 5 / zoom]);
         ctx.beginPath();
@@ -666,6 +769,13 @@ export class MapRenderer {
 
     if (handles.kind === 'poly') {
       const b = handles.bounds;
+      if (obj.type === 'text' && obj.pathPoints?.length >= 2) {
+        ctx.strokeStyle = 'rgba(232, 121, 249, 0.85)';
+        ctx.lineWidth = 1.6 * invZ;
+        ctx.setLineDash([4 * invZ, 4 * invZ]);
+        drawSmoothCurve(ctx, obj.pathPoints, false);
+        ctx.stroke();
+      }
       ctx.strokeStyle = 'rgba(108, 240, 210, 0.75)';
       ctx.lineWidth = 1.5 * invZ;
       ctx.setLineDash([5 * invZ, 4 * invZ]);
@@ -951,31 +1061,7 @@ export class MapRenderer {
         }
       }
     } else if (obj.type === 'text') {
-      ctx.translate(obj.x, obj.y);
-      ctx.rotate(((obj.rotation || 0) * Math.PI) / 180);
       ctx.font = `${obj.italic ? 'italic ' : ''}${obj.fontWeight || '500'} ${obj.size || 22}px ${obj.fontFamily || "'Cinzel', Georgia, serif"}`;
-      ctx.textAlign = obj.align || 'center';
-      ctx.textBaseline = 'middle';
-
-      const lines = String(obj.text || '').split('\n');
-      const lh = (obj.size || 22) * (obj.lineHeight || 1.2);
-      const maxLineW = Math.max(...lines.map((l) => ctx.measureText(l).width + Math.max(0, l.length - 1) * (obj.letterSpacing || 0)));
-      const totalH = lines.length * lh;
-
-      if (obj.bannerStyle && obj.bannerStyle !== 'none' && (!obj.curveRadius || Math.abs(obj.curveRadius) <= 10)) {
-        const bw = maxLineW + 34;
-        const bh = totalH + 14;
-        ctx.save();
-        ctx.fillStyle = obj.bannerStyle === 'plaque' ? '#2c2219' : obj.bannerStyle === 'ribbon' ? '#f0e2be' : 'rgba(241, 230, 198, 0.9)';
-        ctx.strokeStyle = obj.bannerStyle === 'plaque' ? '#c9a354' : '#4a3621';
-        ctx.lineWidth = 1.8;
-        ctx.beginPath();
-        ctx.roundRect?.(-bw / 2, -bh / 2, bw, bh, obj.bannerStyle === 'ribbon' ? 2 : 6) ?? ctx.rect(-bw / 2, -bh / 2, bw, bh);
-        ctx.fill();
-        ctx.stroke();
-        ctx.restore();
-      }
-
       ctx.fillStyle = obj.color || '#3c2b19';
       ctx.strokeStyle = obj.outlineColor || 'rgba(235, 223, 192, 0.8)';
       ctx.lineWidth = obj.outlineWidth ?? 3;
@@ -985,14 +1071,56 @@ export class MapRenderer {
         ctx.shadowOffsetX = obj.shadow.offsetX ?? 1;
         ctx.shadowOffsetY = obj.shadow.offsetY ?? 2;
       }
-      if (obj.curveRadius && Math.abs(obj.curveRadius) > 10) {
-        drawCurvedText(ctx, obj);
+
+      if (obj.pathPoints?.length >= 2) {
+        const singleLine = String(obj.text || '').replace(/\n+/g, ' ');
+        const chars = [...singleLine];
+        const charWidths = chars.map((ch) => ctx.measureText(ch).width);
+        const laid = layoutTextAlongSpline(singleLine, charWidths, obj.letterSpacing || 0, obj.pathPoints, obj.align || 'center');
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        for (const g of laid.glyphs) {
+          ctx.save();
+          ctx.translate(g.x, g.y);
+          ctx.rotate(g.angle);
+          if ((obj.outlineWidth ?? 3) > 0) ctx.strokeText(g.ch, 0, 0);
+          ctx.fillText(g.ch, 0, 0);
+          ctx.restore();
+        }
       } else {
-        const startY = -((lines.length - 1) * lh) / 2;
-        lines.forEach((line, idx) => {
-          const ly = startY + idx * lh;
-          drawSpacedLine(ctx, line, 0, ly, obj.letterSpacing || 0, (obj.outlineWidth ?? 3) > 0);
-        });
+        ctx.translate(obj.x, obj.y);
+        ctx.rotate(((obj.rotation || 0) * Math.PI) / 180);
+        ctx.textAlign = obj.align || 'center';
+        ctx.textBaseline = 'middle';
+
+        const lines = String(obj.text || '').split('\n');
+        const lh = (obj.size || 22) * (obj.lineHeight || 1.2);
+        const maxLineW = Math.max(...lines.map((l) => ctx.measureText(l).width + Math.max(0, l.length - 1) * (obj.letterSpacing || 0)));
+        const totalH = lines.length * lh;
+
+        if (obj.bannerStyle && obj.bannerStyle !== 'none' && (!obj.curveRadius || Math.abs(obj.curveRadius) <= 10)) {
+          const bw = maxLineW + 34;
+          const bh = totalH + 14;
+          ctx.save();
+          ctx.fillStyle = obj.bannerStyle === 'plaque' ? '#2c2219' : obj.bannerStyle === 'ribbon' ? '#f0e2be' : 'rgba(241, 230, 198, 0.9)';
+          ctx.strokeStyle = obj.bannerStyle === 'plaque' ? '#c9a354' : '#4a3621';
+          ctx.lineWidth = 1.8;
+          ctx.beginPath();
+          ctx.roundRect?.(-bw / 2, -bh / 2, bw, bh, obj.bannerStyle === 'ribbon' ? 2 : 6) ?? ctx.rect(-bw / 2, -bh / 2, bw, bh);
+          ctx.fill();
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        if (obj.curveRadius && Math.abs(obj.curveRadius) > 10) {
+          drawCurvedText(ctx, obj);
+        } else {
+          const startY = -((lines.length - 1) * lh) / 2;
+          lines.forEach((line, idx) => {
+            const ly = startY + idx * lh;
+            drawSpacedLine(ctx, line, 0, ly, obj.letterSpacing || 0, (obj.outlineWidth ?? 3) > 0);
+          });
+        }
       }
     } else if (obj.type === 'pin') {
       ctx.translate(obj.x, obj.y);
@@ -1090,7 +1218,7 @@ export class MapRenderer {
     ctx.restore();
   }
 
-  exportToCanvas(doc, { scale = 1, maxSide = 0, showGrid = true, showLighting = true, showPins = false, omitFrame = false, referenceImg = null } = {}) {
+  exportToCanvas(doc, { scale = 1, maxSide = 0, showGrid = true, showLighting = true, showPins = false, omitFrame = false, referenceImg = null, onlyLayerId = null, omitBackground = false, omitFinishing = false, onlyGrid = false, onlyFrame = false } = {}) {
     let s = scale;
     const largest = Math.max(doc.width, doc.height);
     if (maxSide > 0 && largest * s > maxSide) {
@@ -1111,10 +1239,15 @@ export class MapRenderer {
       omitFrame,
       showHiddenWallsOverlay: false,
       referenceImg,
+      onlyLayerId,
+      omitBackground,
+      omitFinishing,
+      onlyGrid,
+      onlyFrame,
     });
 
     const st = doc.atmosphere?.style;
-    if (st && ((st.saturation ?? 1) !== 1 || (st.contrast ?? 1) !== 1)) {
+    if (!onlyLayerId && !onlyGrid && !onlyFrame && st && ((st.saturation ?? 1) !== 1 || (st.contrast ?? 1) !== 1)) {
       const graded = document.createElement('canvas');
       graded.width = outW;
       graded.height = outH;

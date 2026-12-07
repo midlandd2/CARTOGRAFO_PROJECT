@@ -1,6 +1,7 @@
 import { mulberry32, hashString } from './prng.js';
 import { fbm2D } from './noise.js';
 import { getTextureCanvas, resolveTextureId, getTextureDef } from './textures.js';
+import { erodeMaskBuffer } from './coast-erosion.js';
 
 export const CHUNK_SIZE = 512;
 
@@ -403,6 +404,71 @@ export class TerrainChunkStore {
     const bounds = strokeBounds(stroke.points || [], stroke.size || 48);
     const coords = affectedChunks(bounds, this.width, this.height);
     this._touchUndoCoords(layerId, coords);
+
+    if (stroke.mode === 'erode') {
+      const pts = stroke.points || [];
+      if (pts.length && coords.length) {
+        const bx0 = Math.max(0, Math.floor(bounds.x));
+        const by0 = Math.max(0, Math.floor(bounds.y));
+        const bx1 = Math.min(this.width, Math.ceil(bounds.x + bounds.w));
+        const by1 = Math.min(this.height, Math.ceil(bounds.y + bounds.h));
+        const bw = Math.max(1, bx1 - bx0);
+        const bh = Math.max(1, by1 - by0);
+        const work = makeCanvas(bw, bh);
+        if (work) {
+          const wctx = work.getContext('2d', { willReadFrequently: true });
+          for (const [cx, cy] of coords) {
+            const ch = this.ensureChunk(layerId, cx, cy);
+            if (ch.mask) wctx.drawImage(ch.mask, cx * CHUNK_SIZE - bx0, cy * CHUNK_SIZE - by0);
+          }
+          const img = wctx.getImageData(0, 0, bw, bh);
+          const size = Math.max(10, stroke.size || 64);
+          const radius = size * 0.5;
+          const step = Math.max(4, size * 0.28);
+          for (let i = 0; i < pts.length; i++) {
+            const a = pts[i];
+            const b = pts[i + 1] ?? a;
+            const dist = Math.hypot(b.x - a.x, b.y - a.y);
+            const steps = Math.max(1, Math.ceil(dist / step));
+            for (let s = 0; s < steps; s++) {
+              const t = dist === 0 ? 0 : s / steps;
+              const wx = a.x + (b.x - a.x) * t;
+              const wy = a.y + (b.y - a.y) * t;
+              erodeMaskBuffer(img.data, bw, bh, wx - bx0, wy - by0, {
+                radius,
+                roughness: stroke.roughness ?? 0.55,
+                bias: stroke.erosionBias ?? 0,
+                seed: stroke.seed ?? 42,
+                worldOffsetX: bx0,
+                worldOffsetY: by0,
+              });
+            }
+          }
+          wctx.putImageData(img, 0, 0);
+          for (const [cx, cy] of coords) {
+            const ch = this.ensureChunk(layerId, cx, cy);
+            if (!ch.mask) continue;
+            const ox = cx * CHUNK_SIZE;
+            const oy = cy * CHUNK_SIZE;
+            const ix0 = Math.max(ox, bx0);
+            const iy0 = Math.max(oy, by0);
+            const ix1 = Math.min(ox + CHUNK_SIZE, bx1);
+            const iy1 = Math.min(oy + CHUNK_SIZE, by1);
+            const iw = ix1 - ix0;
+            const ih = iy1 - iy0;
+            if (iw > 0 && ih > 0) {
+              const g = ch.mask.getContext('2d');
+              g.clearRect(ix0 - ox, iy0 - oy, iw, ih);
+              g.drawImage(work, ix0 - bx0, iy0 - by0, iw, ih, ix0 - ox, iy0 - oy, iw, ih);
+              ch.dirtyMask = true;
+            }
+          }
+        }
+      }
+      this.version++;
+      return coords;
+    }
+
     for (const [cx, cy] of coords) {
       const ch = this.ensureChunk(layerId, cx, cy);
       if (!ch.mask || !ch.paint || !ch.water) continue;
