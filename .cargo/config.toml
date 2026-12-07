@@ -1,0 +1,5 @@
+# Toolchain GNU sem MinGW externo nem Visual Studio (alinhado ao OmniVTT).
+# Linka com o rust-lld da própria toolchain Rust.
+[target.x86_64-pc-windows-gnu]
+linker = "rust-lld"
+rustflags = ["-Clinker-flavor=ld.lld"]

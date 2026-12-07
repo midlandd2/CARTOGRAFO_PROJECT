@@ -1,0 +1,20 @@
+# Compilação Rust & binários locais
+/target/
+*.exe
+*.pdb
+Cargo.lock.bak
+
+# Dados locais de execução, mapas, assets e packs baixados
+/data/
+/data-teste/
+
+# Sobras de build JS / ferramentas antigas
+node_modules/
+.wrangler/
+dist/
+
+# Arquivos de sistema e logs
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
