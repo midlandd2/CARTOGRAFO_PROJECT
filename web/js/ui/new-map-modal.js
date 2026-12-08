@@ -3,6 +3,8 @@ import { ATLAS_STYLES } from '../engine/textures.js';
 import { escHtml } from './escape.js';
 import {
   WORLD_ARCHETYPES,
+  WORLD_CLIMATES,
+  MOUNTAIN_PATTERNS,
   DEFAULT_WORLD_PARAMS,
   renderWorldPreview,
   generateWorldData,
@@ -196,26 +198,51 @@ export function openNewMapModal({ initialTab = 'atlas', chunks, onOpenMap }) {
                     </div>
                   </div>
                 </div>
+                <div class="row">
+                  <div class="field grow"><label><span>Clima do Mundo</span></label>
+                    <select id="wg-clim">
+                      ${WORLD_CLIMATES.map((c) => `<option value="${c.id}" ${worldParams.climate === c.id ? 'selected' : ''}>${c.name}</option>`).join('')}
+                    </select>
+                  </div>
+                  <div class="field grow"><label><span>Padrão de Montanhas</span></label>
+                    <select id="wg-mtn">
+                      ${MOUNTAIN_PATTERNS.map((m) => `<option value="${m.id}" ${worldParams.mountainPattern === m.id ? 'selected' : ''}>${m.name}</option>`).join('')}
+                    </select>
+                  </div>
+                </div>
+                <div class="row wrap" style="gap:10px;align-items:center">
+                  <label class="row"><input type="checkbox" id="wg-snow" ${worldParams.allowSnow ? 'checked' : ''}><span>❄️ Neve nos Picos</span></label>
+                  <label class="row"><input type="checkbox" id="wg-bio" ${worldParams.autoBiomes ? 'checked' : ''}><span>Biomas</span></label>
+                  <label class="row"><input type="checkbox" id="wg-riv" ${worldParams.autoRivers ? 'checked' : ''}><span>Rios</span></label>
+                  <label class="row"><input type="checkbox" id="wg-road" ${worldParams.autoRoads ? 'checked' : ''}><span>Estradas A*</span></label>
+                  <label class="row"><input type="checkbox" id="wg-sym" ${worldParams.autoSymbols ? 'checked' : ''}><span>Cidades & Mata</span></label>
+                  <label class="row"><input type="checkbox" id="wg-lbl" ${worldParams.autoLabels ? 'checked' : ''}><span>Rótulos</span></label>
+                </div>
                 <div class="grid-2col">
+                  <div class="field"><label><span>Temperatura</span><span>${Math.round(worldParams.temperature * 100)}%</span></label>
+                    <input type="range" id="wg-temp" min="0.10" max="0.95" step="0.02" value="${worldParams.temperature}">
+                  </div>
                   <div class="field"><label><span>Nível do Mar</span><span>${Math.round(worldParams.seaLevel * 100)}%</span></label>
                     <input type="range" id="wg-sea" min="0.25" max="0.72" step="0.02" value="${worldParams.seaLevel}">
                   </div>
                   <div class="field"><label><span>Rugosidade Costeira</span><span>${Math.round(worldParams.roughness * 100)}%</span></label>
                     <input type="range" id="wg-rough" min="0.1" max="1" step="0.05" value="${worldParams.roughness}">
                   </div>
-                  <div class="field"><label><span>Umidade / Florestas</span><span>${Math.round(worldParams.moisture * 100)}%</span></label>
+                  <div class="field"><label><span>Umidade Geral</span><span>${Math.round(worldParams.moisture * 100)}%</span></label>
                     <input type="range" id="wg-moist" min="0.1" max="0.95" step="0.05" value="${worldParams.moisture}">
                   </div>
-                  <div class="field"><label><span>Relevo / Montanhas</span><span>${Math.round(worldParams.relief * 100)}%</span></label>
-                    <input type="range" id="wg-relief" min="0.1" max="1" step="0.05" value="${worldParams.relief}">
+                  <div class="field"><label><span>Intensidade do Relevo</span><span>${Math.round(worldParams.relief * 100)}%</span></label>
+                    <input type="range" id="wg-relief" min="0.0" max="1" step="0.05" value="${worldParams.relief}">
                   </div>
-                </div>
-                <div class="row wrap" style="gap:10px">
-                  <label class="row"><input type="checkbox" id="wg-bio" ${worldParams.autoBiomes ? 'checked' : ''}><span>Biomas</span></label>
-                  <label class="row"><input type="checkbox" id="wg-riv" ${worldParams.autoRivers ? 'checked' : ''}><span>Rios</span></label>
-                  <label class="row"><input type="checkbox" id="wg-road" ${worldParams.autoRoads ? 'checked' : ''}><span>Estradas A*</span></label>
-                  <label class="row"><input type="checkbox" id="wg-sym" ${worldParams.autoSymbols ? 'checked' : ''}><span>Montanhas, Florestas & Cidades</span></label>
-                  <label class="row"><input type="checkbox" id="wg-lbl" ${worldParams.autoLabels ? 'checked' : ''}><span>Rótulos</span></label>
+                  <div class="field"><label><span>Densidade de Florestas</span><span>${Math.round(worldParams.forestDensity * 100)}%</span></label>
+                    <input type="range" id="wg-forest" min="0.0" max="1" step="0.05" value="${worldParams.forestDensity}">
+                  </div>
+                  <div class="field"><label><span>Cidades & Vilas</span><span>${Math.round(worldParams.settlementDensity * 100)}%</span></label>
+                    <input type="range" id="wg-settle" min="0.0" max="1" step="0.05" value="${worldParams.settlementDensity}">
+                  </div>
+                  <div class="field"><label><span>Quantidade de Rios</span><span>${worldParams.riverCount}</span></label>
+                    <input type="range" id="wg-rivcnt" min="0" max="10" step="1" value="${worldParams.riverCount}">
+                  </div>
                 </div>
               ` : `
                 <p style="color:var(--text-muted);font-size:12px;margin:4px 0">
@@ -250,25 +277,48 @@ export function openNewMapModal({ initialTab = 'atlas', chunks, onOpenMap }) {
       if (startMode === 'procedural') {
         updatePrev();
         body.querySelector('#wg-arch').onchange = (e) => { worldParams.archetype = e.target.value; updatePrev(); };
+        body.querySelector('#wg-clim').onchange = (e) => {
+          const preset = WORLD_CLIMATES.find((c) => c.id === e.target.value);
+          worldParams.climate = e.target.value;
+          if (preset) {
+            worldParams.temperature = preset.temperature;
+            worldParams.moisture = preset.moisture;
+            worldParams.allowSnow = preset.allowSnow;
+            const tEl = body.querySelector('#wg-temp');
+            const mEl = body.querySelector('#wg-moist');
+            const sEl = body.querySelector('#wg-snow');
+            if (tEl) { tEl.value = preset.temperature; tEl.previousElementSibling.querySelector('span:last-child').textContent = `${Math.round(preset.temperature * 100)}%`; }
+            if (mEl) { mEl.value = preset.moisture; mEl.previousElementSibling.querySelector('span:last-child').textContent = `${Math.round(preset.moisture * 100)}%`; }
+            if (sEl) sEl.checked = preset.allowSnow;
+          }
+          updatePrev();
+        };
+        body.querySelector('#wg-mtn').onchange = (e) => { worldParams.mountainPattern = e.target.value; updatePrev(); };
         body.querySelector('#wg-seed').onchange = (e) => { worldParams.seed = Number(e.target.value) || 1; updatePrev(); };
         body.querySelector('#wg-rand').onclick = () => {
           worldParams.seed = Math.floor(10000 + Math.random() * 89999);
           body.querySelector('#wg-seed').value = worldParams.seed;
           updatePrev();
         };
-        const bindSlider = (sel, key) => {
+        const bindSlider = (sel, key, fmt = (v) => `${Math.round(v * 100)}%`) => {
           const el = body.querySelector(sel);
+          if (!el) return;
           el.oninput = () => {
             worldParams[key] = Number(el.value);
             const lbl = el.previousElementSibling?.querySelector('span:last-child');
-            if (lbl) lbl.textContent = `${Math.round(worldParams[key] * 100)}%`;
+            if (lbl) lbl.textContent = fmt(worldParams[key]);
             updatePrev();
           };
         };
+        bindSlider('#wg-temp', 'temperature');
         bindSlider('#wg-sea', 'seaLevel');
         bindSlider('#wg-rough', 'roughness');
         bindSlider('#wg-moist', 'moisture');
         bindSlider('#wg-relief', 'relief');
+        bindSlider('#wg-forest', 'forestDensity');
+        bindSlider('#wg-settle', 'settlementDensity');
+        bindSlider('#wg-rivcnt', 'riverCount', (v) => String(Math.round(v)));
+        body.querySelector('#wg-snow').onchange = (e) => { worldParams.allowSnow = e.target.checked; updatePrev(); };
         body.querySelector('#wg-bio').onchange = (e) => { worldParams.autoBiomes = e.target.checked; updatePrev(); };
         body.querySelector('#wg-riv').onchange = (e) => { worldParams.autoRivers = e.target.checked; };
         body.querySelector('#wg-road').onchange = (e) => { worldParams.autoRoads = e.target.checked; };

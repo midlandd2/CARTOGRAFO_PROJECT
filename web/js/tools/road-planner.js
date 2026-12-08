@@ -1,5 +1,6 @@
 /** Planejador de estradas A* por campo de custo e detecção automática de pontes sobre rios. */
 import { clamp } from '../engine/geometry.js';
+import { computeSymbolSize } from '../engine/asset-metrics.js';
 
 const HUB_REGEX = /capital|city|town|village|castle|harbor|citadel|fortress|camp|windmill|farmland|docks/i;
 const OBSTACLE_REGEX = /mountain|ridge|crag|volcano|crater|dragon|fortress/i;
@@ -465,8 +466,10 @@ export function planRoadNetwork({
 
     if (includeBridges && rivers.length) {
       const crossings = detectRiverCrossings(pts, rivers, 42);
+      const brDim = computeSymbolSize('stone-bridge', 54);
       for (const cr of crossings) {
-        if (placedBridges.some((b) => Math.hypot(b.x - cr.x, b.y - cr.y) < 36)) continue;
+        if (placedBridges.some((b) => Math.hypot(b.x - cr.x, b.y - cr.y) < 42)) continue;
+        if (nodes.some((h) => Math.hypot(h.x - cr.x, h.y - cr.y) < 64)) continue;
         placedBridges.push({ x: cr.x, y: cr.y });
         bridges.push({
           id: `brg_${stampTag}_${bridges.length}`,
@@ -478,8 +481,8 @@ export function planRoadNetwork({
           assetId: 'stone-bridge',
           x: clamp(cr.x, 12, width - 12),
           y: clamp(cr.y, 12, height - 12),
-          width: 44,
-          height: 44,
+          width: brDim.width,
+          height: brDim.height,
           rotation: cr.angle,
           flipX: false,
           flipY: false,

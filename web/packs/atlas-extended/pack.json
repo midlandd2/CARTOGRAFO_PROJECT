@@ -256,16 +256,16 @@
         "costa",
         "porto"
       ],
-      "file": "sheet-settlements.png",
+      "file": "sheet-coastal-clean.png",
       "rect": [
-        18,
-        343,
-        316,
-        333
+        96,
+        534,
+        335,
+        450
       ],
       "tintable": true,
       "defaultSize": 90,
-      "groundKind": "water"
+      "groundKind": "none"
     },
     {
       "id": "stone-bridge",
@@ -276,12 +276,12 @@
         "rio",
         "estrada"
       ],
-      "file": "sheet-settlements.png",
+      "file": "sheet-coastal-clean.png",
       "rect": [
-        356,
-        420,
-        313,
-        207
+        18,
+        68,
+        480,
+        373
       ],
       "tintable": true,
       "defaultSize": 96,
@@ -296,12 +296,12 @@
         "porto",
         "navio"
       ],
-      "file": "sheet-settlements.png",
+      "file": "sheet-coastal-clean.png",
       "rect": [
-        692,
-        410,
-        320,
-        249
+        534,
+        47,
+        470,
+        419
       ],
       "tintable": true,
       "defaultSize": 96,
@@ -456,16 +456,16 @@
         "mar",
         "antigo"
       ],
-      "file": "sheet-fantasy.png",
+      "file": "sheet-coastal-clean.png",
       "rect": [
-        354,
-        379,
-        315,
-        261
+        556,
+        556,
+        410,
+        420
       ],
       "tintable": true,
       "defaultSize": 96,
-      "groundKind": "water"
+      "groundKind": "none"
     },
     {
       "id": "dragon-lair",

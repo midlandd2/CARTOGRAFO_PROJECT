@@ -11,6 +11,7 @@ import { scatterAt } from './tools/scatter.js';
 import { sampleStampsAlongPath } from './tools/stamp-path.js';
 import { canPlaceOnTerrain } from './tools/water-guard.js';
 import { applyAutoGroundFootprint } from './tools/auto-ground.js';
+import { computeSymbolSize, shouldPaintAutoGround } from './engine/asset-metrics.js';
 import { buildCostGridFromDocument, findSettlementHubs, planRoadNetwork } from './tools/road-planner.js';
 import { bakeRiverToTerrainChunks } from './engine/river-renderer.js';
 import { bakeRoadToTerrainChunks } from './engine/road-renderer.js';
@@ -941,6 +942,7 @@ function bindCanvasEvents() {
       }
 
       if (st.symbolStampMode === 'scatter') {
+        const sp = images.getSpriteSync(st.activePackId, st.activeAssetId);
         const existingPts = (st.doc.objects || []).filter((o) => o.type === 'symbol').map((o) => ({ x: o.x, y: o.y }));
         const firstBatch = scatterAt(clampedPt, {
           packId: st.activePackId,
@@ -953,15 +955,16 @@ function bindCanvasEvents() {
           groupId: null,
           width: st.doc.width,
           height: st.doc.height,
+          spRect: sp?.rect || null,
           tint: st.symbolTintStrength > 0 ? st.symbolTint : null,
           tintStrength: st.symbolTintStrength,
+          groundBlend: st.symbolGroundBlend,
+          contactShadow: st.symbolContactShadow,
+          baseFeather: st.symbolBaseFeather,
           shadow: { on: st.symbolShadow, blur: 6, offsetX: 2, offsetY: 4, color: 'rgba(28,20,12,0.34)' },
           existingPoints: existingPts,
         }, accept);
         for (const o of firstBatch) {
-          o.groundBlend = st.symbolGroundBlend;
-          o.contactShadow = st.symbolContactShadow;
-          o.baseFeather = st.symbolBaseFeather;
           o.hue = st.symbolHue ?? 0;
           o.saturation = st.symbolSat ?? 1;
           o.brightness = st.symbolBri ?? 1;
@@ -970,7 +973,7 @@ function bindCanvasEvents() {
           st.doc.objects.push(o);
           existingPts.push({ x: o.x, y: o.y });
         }
-        dragState = { kind: 'scatter-brush', lastX: clampedPt.x, lastY: clampedPt.y, accept, placed: [...firstBatch], existingPts, def };
+        dragState = { kind: 'scatter-brush', lastX: clampedPt.x, lastY: clampedPt.y, accept, placed: [...firstBatch], existingPts, def, spRect: sp?.rect || null };
         renderer.setDocument(st.doc);
         requestDraw();
       } else {
@@ -979,12 +982,13 @@ function bindCanvasEvents() {
           return;
         }
         const sp = images.getSpriteSync(st.activePackId, st.activeAssetId);
-        const w = st.symbolSize;
-        const h = sp?.rect ? Math.round((w * sp.rect[3]) / Math.max(1, sp.rect[2])) : w;
+        const dim = computeSymbolSize(st.activeAssetId, st.symbolSize, sp?.rect || null);
+        const w = dim.width;
+        const h = dim.height;
         let appliedGround = false;
-        if (st.autoGround && tl && def?.groundKind && def.groundKind !== 'none') {
-          chunks.beginUndoCapture(tl.id, [def.groundKind === 'water' ? 'water' : 'paint']);
-          applyAutoGroundFootprint(chunks, tl.id, snapped.x, snapped.y, w, def.groundKind);
+        if (st.autoGround && tl && shouldPaintAutoGround(st.activeAssetId, def)) {
+          chunks.beginUndoCapture(tl.id, ['paint']);
+          applyAutoGroundFootprint(chunks, tl.id, snapped.x, snapped.y, w, def.groundKind, st.activeAssetId);
           chunks.commitUndoCapture();
           await flushDirtyTerrain();
           appliedGround = true;
@@ -1185,6 +1189,7 @@ function bindCanvasEvents() {
           groupId: null,
           width: st.doc.width,
           height: st.doc.height,
+          spRect: dragState.spRect || null,
           tint: st.symbolTintStrength > 0 ? st.symbolTint : null,
           tintStrength: st.symbolTintStrength,
           shadow: { on: st.symbolShadow, blur: 6, offsetX: 2, offsetY: 4, color: 'rgba(28,20,12,0.34)' },
@@ -1279,9 +1284,9 @@ function bindCanvasEvents() {
         st.doc.objects = st.doc.objects.filter((o) => !idSet.has(o.id));
         const tl = st.doc.layers.find((l) => l.kind === 'terrain');
         let appliedGround = false;
-        if (st.autoGround && tl && d.def?.groundKind && d.def.groundKind !== 'none') {
-          chunks.beginUndoCapture(tl.id, [d.def.groundKind === 'water' ? 'water' : 'paint']);
-          for (const o of added) applyAutoGroundFootprint(chunks, tl.id, o.x, o.y, o.width, d.def.groundKind);
+        if (st.autoGround && tl && shouldPaintAutoGround(st.activeAssetId, d.def)) {
+          chunks.beginUndoCapture(tl.id, ['paint']);
+          for (const o of added) applyAutoGroundFootprint(chunks, tl.id, o.x, o.y, o.width, d.def.groundKind, o.assetId);
           chunks.commitUndoCapture();
           await flushDirtyTerrain();
           appliedGround = true;
@@ -1291,7 +1296,6 @@ function bindCanvasEvents() {
       }
     } else if (d.kind === 'stamp-path' && d.points.length >= 2) {
       const sp = images.getSpriteSync(st.activePackId, st.activeAssetId);
-      const aspect = sp?.rect ? sp.rect[3] / Math.max(1, sp.rect[2]) : 1;
       const items = sampleStampsAlongPath(d.points, {
         packId: st.activePackId,
         assetId: st.activeAssetId,
@@ -1300,6 +1304,7 @@ function bindCanvasEvents() {
         alignToPath: st.stampPathAlign,
         baseRotation: st.symbolRotation,
         jitter: st.stampPathJitter,
+        spRect: sp?.rect || null,
         tint: st.symbolTintStrength > 0 ? st.symbolTint : null,
         tintStrength: st.symbolTintStrength,
         groundBlend: st.symbolGroundBlend,
@@ -1313,7 +1318,6 @@ function bindCanvasEvents() {
       if (items.length) {
         const tl = st.doc.layers.find((l) => l.kind === 'terrain');
         for (const o of items) {
-          o.height = Math.round(o.width * aspect);
           o.hue = st.symbolHue ?? 0;
           o.saturation = st.symbolSat ?? 1;
           o.brightness = st.symbolBri ?? 1;
@@ -1321,9 +1325,9 @@ function bindCanvasEvents() {
           o.harmonize = st.symbolHarmonize ?? 0.45;
         }
         let appliedGround = false;
-        if (st.autoGround && tl && d.def?.groundKind && d.def.groundKind !== 'none') {
-          chunks.beginUndoCapture(tl.id, [d.def.groundKind === 'water' ? 'water' : 'paint']);
-          for (const o of items) applyAutoGroundFootprint(chunks, tl.id, o.x, o.y, o.width, d.def.groundKind);
+        if (st.autoGround && tl && shouldPaintAutoGround(st.activeAssetId, d.def)) {
+          chunks.beginUndoCapture(tl.id, ['paint']);
+          for (const o of items) applyAutoGroundFootprint(chunks, tl.id, o.x, o.y, o.width, d.def.groundKind, o.assetId);
           chunks.commitUndoCapture();
           await flushDirtyTerrain();
           appliedGround = true;

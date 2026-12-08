@@ -1,4 +1,5 @@
 import { mulberry32 } from '../engine/prng.js';
+import { computeSymbolSize } from '../engine/asset-metrics.js';
 
 /** Distribui carimbos uniformemente ao longo de uma polilinha suavizada por comprimento de arco. */
 export function sampleStampsAlongPath(points, options = {}, accept = () => true, rand = mulberry32(Date.now())) {
@@ -22,6 +23,7 @@ export function sampleStampsAlongPath(points, options = {}, accept = () => true,
     layerId = 'main',
     width = 1600,
     height = 1000,
+    spRect = null,
   } = options;
 
   const step = Math.max(14, spacing);
@@ -35,6 +37,7 @@ export function sampleStampsAlongPath(points, options = {}, accept = () => true,
     if (!accept(jx, jy)) return;
     const scale = 1 + (rand() - 0.5) * 2 * variation;
     const s = Math.max(16, Math.round(size * scale));
+    const dim = computeSymbolSize(assetId, s, spRect);
     const rot = alignToPath ? Math.round(angDeg + baseRotation) : Math.round(baseRotation + (rand() - 0.5) * 10);
     placed.push({
       id: `sym_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -46,8 +49,8 @@ export function sampleStampsAlongPath(points, options = {}, accept = () => true,
       assetId,
       x: Math.round(jx),
       y: Math.round(jy),
-      width: s,
-      height: s,
+      width: dim.width,
+      height: dim.height,
       rotation: rot,
       flipX: randomFlip ? rand() > 0.5 : false,
       flipY: false,

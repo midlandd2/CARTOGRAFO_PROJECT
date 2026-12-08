@@ -262,75 +262,89 @@ export function computeTexturePixel(def, u, v) {
   const s = def.seed || 101;
   const k = def.kind || 'parchment';
 
+  // Grão fino de papel prensa a frio (cold-press watercolor paper tooth) comum aos biomas
+  const paperTooth = (fbmPeriodic(u, v, 32, 32, 2, s + 991) - 0.5) * 14;
+  const microSpeck = (fbmPeriodic(u + 0.37, v + 0.19, 48, 48, 2, s + 557) - 0.5) * 9;
+
   if (k === 'parchment') {
-    const cloud = warpedFbmPeriodic(u, v, 4, 4, s, 0.08);
-    const fine = fbmPeriodic(u, v, 16, 16, 3, s + 31);
-    const fiber = Math.abs(fbmPeriodic(u * 2, v, 24, 6, 2, s + 73) - 0.5) * 2;
-    let rgb = mixRgb(alt, base, 0.35 + cloud * 0.65);
-    rgb = mixRgb(rgb, acc, Math.max(0, fine - 0.52) * 0.7);
-    const dark = (fiber - 0.45) * 14;
+    const cloud = warpedFbmPeriodic(u, v, 4, 4, s, 0.09);
+    const fine = fbmPeriodic(u, v, 18, 18, 3, s + 31);
+    const fiber = Math.abs(fbmPeriodic(u * 2, v, 28, 8, 2, s + 73) - 0.5) * 2;
+    let rgb = mixRgb(alt, base, 0.32 + cloud * 0.68);
+    rgb = mixRgb(rgb, acc, Math.max(0, fine - 0.5) * 0.72);
+    const dark = (fiber - 0.45) * 14 - paperTooth * 0.65;
     return [clampByte(rgb[0] - dark), clampByte(rgb[1] - dark), clampByte(rgb[2] - dark), 255];
   }
 
   if (k === 'foliage' || k === 'mire') {
-    const macro = warpedFbmPeriodic(u, v, 5, 4, s, 0.11);
-    const micro = fbmPeriodic(u, v, 24, 24, 3, s + 43);
-    const tuft = ridgedPeriodic(u, v, 12, 12, 2, s + 97);
-    let rgb = mixRgb(alt, base, macro);
-    rgb = mixRgb(rgb, acc, Math.max(0, micro * 0.7 + tuft * 0.3 - 0.48) * 1.15);
-    if (k === 'mire' && macro < 0.35) {
-      rgb = mixRgb(rgb, [42, 62, 56], (0.35 - macro) * 1.6);
+    const macro = warpedFbmPeriodic(u, v, 5, 5, s, 0.12);
+    const bloom = fbmPeriodic(u + 0.13, v + 0.27, 10, 10, 3, s + 17);
+    const micro = fbmPeriodic(u, v, 28, 28, 3, s + 43);
+    const tuft = ridgedPeriodic(u, v, 14, 14, 2, s + 97);
+    let rgb = mixRgb(alt, base, 0.2 + macro * 0.8);
+    rgb = mixRgb(rgb, alt, Math.max(0, Math.abs(bloom - 0.5) * 2 - 0.55) * 0.35);
+    rgb = mixRgb(rgb, acc, Math.max(0, micro * 0.65 + tuft * 0.35 - 0.46) * 1.18);
+    if (k === 'mire' && macro < 0.38) {
+      rgb = mixRgb(rgb, [38, 58, 52], (0.38 - macro) * 1.65);
     }
-    return [rgb[0], rgb[1], rgb[2], 255];
+    const g = paperTooth + microSpeck;
+    return [clampByte(rgb[0] + g), clampByte(rgb[1] + g), clampByte(rgb[2] + g * 0.85), 255];
   }
 
   if (k === 'dunes') {
-    const warp = (fbmPeriodic(u, v, 4, 4, 3, s + 19) - 0.5) * 0.25;
+    const warp = (fbmPeriodic(u, v, 4, 4, 3, s + 19) - 0.5) * 0.28;
     const wave = Math.sin((u * 4 + v * 2 + warp * 4) * Math.PI * 2) * 0.5 + 0.5;
-    const crest = Math.pow(wave, 2.2);
-    const grain = fbmPeriodic(u, v, 28, 28, 2, s + 67);
-    let rgb = mixRgb(alt, base, 0.3 + wave * 0.7);
-    rgb = mixRgb(rgb, acc, crest * 0.55 + (grain - 0.5) * 0.25);
-    return [rgb[0], rgb[1], rgb[2], 255];
+    const crest = Math.pow(wave, 2.1);
+    const grain = fbmPeriodic(u, v, 32, 32, 2, s + 67);
+    let rgb = mixRgb(alt, base, 0.28 + wave * 0.72);
+    rgb = mixRgb(rgb, acc, crest * 0.58 + (grain - 0.5) * 0.28);
+    const g = paperTooth * 0.7 + microSpeck * 1.1;
+    return [clampByte(rgb[0] + g), clampByte(rgb[1] + g), clampByte(rgb[2] + g * 0.8), 255];
   }
 
   if (k === 'rock' || k === 'strata') {
     const ridge = ridgedPeriodic(u, v, 6, 6, 4, s);
     const crack = ridgedPeriodic(u + 0.2, v + 0.1, 14, 14, 3, s + 59);
-    const grain = fbmPeriodic(u, v, 20, 20, 2, s + 83);
-    let t = ridge * 0.65 + grain * 0.35;
+    const fineCrack = ridgedPeriodic(u + 0.41, v + 0.33, 24, 24, 2, s + 131);
+    const grain = fbmPeriodic(u, v, 22, 22, 2, s + 83);
+    let t = ridge * 0.62 + grain * 0.38;
     if (k === 'strata') {
-      const band = Math.sin((v * 5 + ridge * 1.4) * Math.PI * 2) * 0.5 + 0.5;
-      t = t * 0.55 + band * 0.45;
+      const band = Math.sin((v * 5 + ridge * 1.5) * Math.PI * 2) * 0.5 + 0.5;
+      t = t * 0.52 + band * 0.48;
     }
     let rgb = mixRgb(alt, base, t);
-    rgb = mixRgb(rgb, acc, Math.max(0, crack - 0.68) * 1.6);
-    return [rgb[0], rgb[1], rgb[2], 255];
+    rgb = mixRgb(rgb, acc, Math.max(0, crack - 0.64) * 1.45);
+    if (fineCrack > 0.78) rgb = mixRgb(rgb, alt, (fineCrack - 0.78) * 1.8);
+    const g = paperTooth * 0.85 + microSpeck;
+    return [clampByte(rgb[0] + g), clampByte(rgb[1] + g), clampByte(rgb[2] + g), 255];
   }
 
   if (k === 'ice') {
-    const sheet = fbmPeriodic(u, v, 5, 4, s, 0.1);
+    const sheet = warpedFbmPeriodic(u, v, 5, 4, s, 0.11);
     const facet = ridgedPeriodic(u, v, 10, 10, 3, s + 37);
     let rgb = mixRgb(alt, base, 0.35 + sheet * 0.65);
-    rgb = mixRgb(rgb, acc, Math.max(0, facet - 0.55) * 1.25);
-    return [rgb[0], rgb[1], rgb[2], 255];
+    rgb = mixRgb(rgb, acc, Math.max(0, facet - 0.54) * 1.25);
+    const g = paperTooth * 0.55;
+    return [clampByte(rgb[0] + g), clampByte(rgb[1] + g), clampByte(rgb[2] + g), 255];
   }
 
   if (k === 'sand') {
-    const drift = fbmPeriodic(u, v, 6, 6, 3, s);
-    const grit = fbmPeriodic(u, v, 32, 32, 2, s + 71);
-    let rgb = mixRgb(alt, base, 0.4 + drift * 0.6);
-    rgb = mixRgb(rgb, acc, Math.max(0, grit - 0.48) * 0.9);
-    return [rgb[0], rgb[1], rgb[2], 255];
+    const drift = warpedFbmPeriodic(u, v, 6, 6, s, 0.08);
+    const grit = fbmPeriodic(u, v, 36, 36, 2, s + 71);
+    let rgb = mixRgb(alt, base, 0.36 + drift * 0.64);
+    rgb = mixRgb(rgb, acc, Math.max(0, grit - 0.46) * 0.92);
+    const g = paperTooth * 0.65 + microSpeck * 1.15;
+    return [clampByte(rgb[0] + g), clampByte(rgb[1] + g), clampByte(rgb[2] + g * 0.8), 255];
   }
 
   if (k === 'ocean') {
-    const swell = warpedFbmPeriodic(u, v, 4, 4, s, 0.12);
-    const ripple = Math.sin((v * 14 + swell * 2.5) * Math.PI * 2) * 0.5 + 0.5;
-    const fine = fbmPeriodic(u, v, 16, 16, 2, s + 41);
-    let rgb = mixRgb(alt, base, 0.3 + swell * 0.7);
-    rgb = mixRgb(rgb, acc, Math.max(0, ripple * 0.45 + fine * 0.35 - 0.48) * 0.85);
-    return [rgb[0], rgb[1], rgb[2], 255];
+    const swell = warpedFbmPeriodic(u, v, 4, 4, s, 0.13);
+    const ripple = Math.sin((v * 14 + swell * 2.6) * Math.PI * 2) * 0.5 + 0.5;
+    const fine = fbmPeriodic(u, v, 18, 18, 2, s + 41);
+    let rgb = mixRgb(alt, base, 0.28 + swell * 0.72);
+    rgb = mixRgb(rgb, acc, Math.max(0, ripple * 0.45 + fine * 0.35 - 0.46) * 0.88);
+    const g = paperTooth * 0.55;
+    return [clampByte(rgb[0] + g), clampByte(rgb[1] + g), clampByte(rgb[2] + g), 255];
   }
 
   if (k === 'farmland') {

@@ -27,7 +27,7 @@
     { "id": "oasis", "name": "Oásis", "category": "natureza", "tags": ["deserto", "agua"], "file": "atlas-expansion.png", "rect": [959, 323, 285, 279], "tintable": false, "defaultSize": 88, "groundKind": "desert" },
 
     { "id": "fortress", "name": "Fortaleza", "category": "lugares", "tags": ["forte", "muralha"], "file": "atlas-expansion.png", "rect": [20, 619, 298, 271], "tintable": false, "defaultSize": 102, "groundKind": "settlement" },
-    { "id": "harbor", "name": "Vila portuária", "category": "lugares", "tags": ["porto", "navio"], "file": "atlas-expansion.png", "rect": [322, 638, 323, 256], "tintable": false, "defaultSize": 96, "groundKind": "settlement" },
+    { "id": "harbor", "name": "Vila portuária", "category": "lugares", "tags": ["porto", "navio"], "file": "atlas-expansion.png", "rect": [322, 638, 323, 256], "tintable": false, "defaultSize": 96, "groundKind": "water" },
     { "id": "temple", "name": "Templo em ruínas", "category": "lugares", "tags": ["templo", "ruina"], "file": "atlas-expansion.png", "rect": [647, 642, 298, 242], "tintable": false, "defaultSize": 92, "groundKind": "settlement" },
     { "id": "watchtower", "name": "Torre de vigia", "category": "lugares", "tags": ["torre", "vigia"], "file": "atlas-expansion.png", "rect": [1004, 618, 204, 279], "tintable": false, "defaultSize": 76, "groundKind": "settlement" },
 

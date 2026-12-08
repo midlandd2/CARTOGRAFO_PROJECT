@@ -5,23 +5,47 @@ import { distanceToSegment, clamp } from './geometry.js';
 import { buildCostGridFromWorld, findSettlementHubs, planRoadNetwork } from '../tools/road-planner.js';
 import { makeRiverLabelSpline } from './spline-text.js';
 import { paintAutoGroundOnCanvas } from '../tools/auto-ground.js';
+import { computeSymbolSize, shouldPaintAutoGround } from './asset-metrics.js';
 
 export const WORLD_ARCHETYPES = [
-  { id: 'continent', name: 'Continente Clássico', desc: 'Grande massa continental central com baías e ilhas costeiras.' },
-  { id: 'twin_continents', name: 'Dois Continentes', desc: 'Dois grandes reinos divididos por um estreito marítimo.' },
-  { id: 'archipelago', name: 'Arquipélago', desc: 'Dezenas de ilhas, atóis e mares navegáveis.' },
-  { id: 'pangea', name: 'Pangeia', desc: 'Supercontinente vasto cobrindo quase todo o mapa.' },
-  { id: 'inland_sea', name: 'Mar Interior', desc: 'Terras ao redor de um grande mar mediterrâneo central.' },
-  { id: 'coastal_region', name: 'Costa Ocidental', desc: 'Litoral detalhado à esquerda abrindo para o oceano a leste.' },
+  { id: 'continent', name: 'Continente Clássico', desc: 'Grande massa continental com baías, planícies e ilhas costeiras.' },
+  { id: 'twin_continents', name: 'Dois Continentes', desc: 'Dois continentes distintos separados por um estreito marítimo navegável.' },
+  { id: 'archipelago', name: 'Arquipélago', desc: 'Dezenas de ilhas e ilhotas espalhadas por mares navegáveis.' },
+  { id: 'pangea', name: 'Pangeia', desc: 'Supercontinente vasto cobrindo a maior parte do mapa.' },
+  { id: 'inland_sea', name: 'Mar Interior', desc: 'Terras férteis ao redor de um grande mar mediterrâneo central.' },
+  { id: 'coastal_region', name: 'Costa Ocidental', desc: 'Litoral recortado a oeste abrindo para o grande oceano a leste.' },
+];
+
+export const WORLD_CLIMATES = [
+  { id: 'temperate', name: 'Temperado Clássico', desc: 'Planícies verdes, bosques temperados e serras sem neve excessiva.', temperature: 0.58, moisture: 0.54, allowSnow: false },
+  { id: 'lush', name: 'Verdejante & Esmeralda', desc: 'Campos exuberantes, florestas densas e colinas suaves.', temperature: 0.64, moisture: 0.72, allowSnow: false },
+  { id: 'tropical', name: 'Tropical & Selva', desc: 'Calor intenso, selvas úmidas, pântanos e praias extensas.', temperature: 0.84, moisture: 0.76, allowSnow: false },
+  { id: 'arid', name: 'Árido & Desértico', desc: 'Dunas douradas, oásis isolados, savanas e cânions.', temperature: 0.86, moisture: 0.22, allowSnow: false },
+  { id: 'nordic', name: 'Terras Nórdicas (Com Neve)', desc: 'Taiga fria, fiordes e picos nevados dramáticos.', temperature: 0.28, moisture: 0.58, allowSnow: true },
+];
+
+export const MOUNTAIN_PATTERNS = [
+  { id: 'tectonic', name: 'Cordilheiras Tectônicas', desc: 'Cadeias sinuosas deslocadas fora do centro do mapa.' },
+  { id: 'coastal', name: 'Cadeia Costeira', desc: 'Serras elevadas junto ao litoral, deixando planícies no interior.' },
+  { id: 'scattered', name: 'Maciços Espalhados', desc: 'Vários grupos de montanhas e colinas distribuídos pelo reino.' },
+  { id: 'rolling', name: 'Colinas Suaves (Sem Picos)', desc: 'Apenas elevações verdes suaves, sem rocha alpina ou neve.' },
+  { id: 'none', name: 'Planícies (Sem Montanhas)', desc: 'Relevo plano e aberto para rios largos e grandes reinos.' },
 ];
 
 export const DEFAULT_WORLD_PARAMS = {
   seed: 14920,
   archetype: 'continent',
+  climate: 'temperate',
+  temperature: 0.58,
+  allowSnow: false,
+  mountainPattern: 'tectonic',
   seaLevel: 0.48,
   roughness: 0.55,
-  moisture: 0.52,
-  relief: 0.62,
+  moisture: 0.54,
+  relief: 0.58,
+  forestDensity: 0.65,
+  settlementDensity: 0.60,
+  riverCount: 5,
   autoBiomes: true,
   autoRivers: true,
   autoRoads: true,
@@ -33,56 +57,159 @@ function clamp01(v) {
   return v < 0 ? 0 : v > 1 ? 1 : v;
 }
 
-function archetypeMask(nx, ny, archetype) {
+function smoothstep(edge0, edge1, x) {
+  const t = clamp01((x - edge0) / Math.max(1e-6, edge1 - edge0));
+  return t * t * (3 - 2 * t);
+}
+
+const _archipelagoCache = new Map();
+function getArchipelagoIslands(seed) {
+  const s = Math.round(Number(seed) || 14920);
+  if (_archipelagoCache.has(s)) return _archipelagoCache.get(s);
+  const rng = mulberry32(s + 9173);
+  const islands = [];
+  // 3 ilhas principais bem separadas, 6 médias e 10 ilhotas/atóis
+  const specs = [
+    ...Array.from({ length: 3 }, () => ({ rMin: 0.088, rMax: 0.122, h: 0.42 })),
+    ...Array.from({ length: 6 }, () => ({ rMin: 0.052, rMax: 0.082, h: 0.36 })),
+    ...Array.from({ length: 11 }, () => ({ rMin: 0.026, rMax: 0.046, h: 0.30 })),
+  ];
+  for (const sp of specs) {
+    for (let tries = 0; tries < 40; tries++) {
+      const ix = 0.11 + rng() * 0.78;
+      const iy = 0.12 + rng() * 0.76;
+      const rx = sp.rMin + rng() * (sp.rMax - sp.rMin);
+      const ry = rx * (0.72 + rng() * 0.56);
+      const rot = rng() * Math.PI;
+      const radMax = Math.max(rx, ry);
+      const overlaps = islands.some((o) => {
+        const minGap = radMax + Math.max(o.rx, o.ry) + 0.048;
+        return Math.hypot(o.x - ix, o.y - iy) < minGap;
+      });
+      if (!overlaps) {
+        islands.push({ x: ix, y: iy, rx, ry, rot, h: sp.h });
+        break;
+      }
+    }
+  }
+  if (_archipelagoCache.size > 24) _archipelagoCache.clear();
+  _archipelagoCache.set(s, islands);
+  return islands;
+}
+
+function archetypeMask(nx, ny, archetype, seed = 14920) {
   const dx = (nx - 0.5) * 2;
   const dy = (ny - 0.5) * 2;
-  const edgeFade = Math.max(0, 1 - Math.pow(Math.max(Math.abs(dx), Math.abs(dy)), 2.5));
+  const edgeFade = Math.max(0, 1 - Math.pow(Math.max(Math.abs(dx), Math.abs(dy)), 3.0));
 
   switch (archetype) {
     case 'twin_continents': {
-      const d1 = Math.hypot((nx - 0.29) * 1.55, (ny - 0.50) * 1.35);
-      const d2 = Math.hypot((nx - 0.71) * 1.55, (ny - 0.50) * 1.35);
-      const lobe = Math.max(0.88 - d1 * 1.45, 0.88 - d2 * 1.45);
-      return lobe * edgeFade;
+      const sOff = ((Math.abs(seed) % 100) / 100 - 0.5) * 0.04;
+      const d1 = Math.hypot((nx - (0.24 + sOff)) / 0.21, (ny - 0.50) / 0.38);
+      const d2 = Math.hypot((nx - (0.76 - sOff)) / 0.21, (ny - 0.50) / 0.38);
+      const plateau1 = Math.min(0.44, 0.78 - d1 * 0.72);
+      const plateau2 = Math.min(0.44, 0.78 - d2 * 0.72);
+      // Estreito marítimo sinuoso garantido entre os dois continentes
+      const straitCenter = 0.50 + Math.sin(ny * 5.2 + seed * 0.017) * 0.045;
+      const straitDist = Math.abs(nx - straitCenter);
+      const straitCarve = (1 - smoothstep(0.032, 0.088, straitDist)) * 0.78;
+      return Math.max(plateau1, plateau2) * edgeFade - straitCarve;
     }
     case 'archipelago': {
-      const center = 0.88 - Math.hypot(dx * 0.85, dy * 0.9) * 0.78;
-      return center * edgeFade - 0.16;
+      const islands = getArchipelagoIslands(seed);
+      let best = -0.34;
+      for (const isl of islands) {
+        const vx = nx - isl.x;
+        const vy = ny - isl.y;
+        const cos = Math.cos(isl.rot);
+        const sin = Math.sin(isl.rot);
+        const lx = (vx * cos + vy * sin) / isl.rx;
+        const ly = (-vx * sin + vy * cos) / isl.ry;
+        const d = Math.hypot(lx, ly);
+        const v = Math.min(isl.h, 0.48 - d * 0.54);
+        if (v > best) best = v;
+      }
+      return best * edgeFade;
     }
     case 'pangea': {
-      const r = Math.hypot(dx * 0.92, dy * 0.96);
-      return (1.02 - r * 0.96) * Math.min(1, edgeFade * 1.2);
+      const r = Math.hypot(dx * 0.88, dy * 0.92);
+      const raw = Math.min(0.42, 0.92 - r * 0.85);
+      return raw * Math.min(1, edgeFade * 1.15);
     }
     case 'inland_sea': {
       const r = Math.hypot(dx * 0.95, dy * 1.02);
-      const ring = 0.9 - Math.abs(r - 0.54) * 2.2;
-      const opening = (nx > 0.44 && nx < 0.56 && ny > 0.58) ? -0.38 : 0;
-      return (ring + opening) * Math.min(1, edgeFade * 1.2);
+      const ring = Math.min(0.42, 0.76 - Math.abs(r - 0.55) * 1.95);
+      const opening = (nx > 0.44 && nx < 0.56 && ny > 0.58) ? -0.45 : 0;
+      return (ring + opening) * Math.min(1, edgeFade * 1.15);
     }
     case 'coastal_region': {
-      const east = clamp01(0.95 - nx * 1.35);
+      const east = clamp01(0.92 - nx * 1.32);
       const tb = 1 - Math.pow(Math.abs(dy), 3.0);
-      return (east * 0.9 + 0.04) * tb;
+      return Math.min(0.42, (east * 0.82 - 0.08)) * tb;
     }
     case 'continent':
     default: {
-      const r = Math.hypot(dx * 1.04, dy * 1.12);
-      return (0.86 - r * 1.15) * edgeFade;
+      const sX = ((Math.abs(seed * 7) % 100) / 100 - 0.5) * 0.07;
+      const sY = ((Math.abs(seed * 13) % 100) / 100 - 0.5) * 0.06;
+      const r = Math.hypot((nx - (0.5 + sX)) * 2.05, (ny - (0.5 + sY)) * 2.25);
+      // Planalto continental suave sem cone central forçado
+      const plateau = Math.min(0.36, 0.78 - r * 0.98);
+      return plateau * edgeFade;
     }
   }
 }
 
-export function classifyBiome(elevation, moisture, temperature) {
+function computeReliefBump(nx, ny, seed, mountainPattern, reliefStrength, rough, landBase) {
+  if (mountainPattern === 'none' || landBase <= -0.02 || reliefStrength <= 0.02) return 0;
+
+  // Garante que cordilheiras nunca subam no fundo do oceano nem tampem o estreito
+  const landSupport = smoothstep(-0.015, 0.14, landBase);
+  const scale = 2.8 + rough * 1.4;
+  const ridge = ridged2D(nx * (scale * 0.9) + 7.4, ny * (scale * 0.9) + 5.2, 4, seed + 313);
+
+  if (mountainPattern === 'rolling') {
+    const hills = fbm2D(nx * 5.2 + 4.1, ny * 5.2 + 2.3, 3, seed + 211);
+    return landSupport * hills * 0.08 * reliefStrength;
+  }
+
+  if (mountainPattern === 'scattered') {
+    const cluster = Math.max(0, ridged2D(nx * 4.4 + 2.9, ny * 4.4 + 6.7, 4, seed + 449) - 0.38);
+    return landSupport * cluster * (0.34 * reliefStrength + 0.06);
+  }
+
+  if (mountainPattern === 'coastal') {
+    const side = Math.abs(seed) % 4;
+    const bandCoord = side === 0 ? nx : side === 1 ? (1 - nx) : side === 2 ? ny : (1 - ny);
+    const warp = (fbm2D(nx * 4 + 1.5, ny * 4 + 3.2, 3, seed + 619) - 0.5) * 0.14;
+    const spineDist = Math.abs(bandCoord - 0.24 + warp);
+    const spine = Math.exp(-Math.pow(spineDist / 0.11, 2));
+    return landSupport * spine * (0.14 + ridge * 0.28) * (0.4 + reliefStrength * 0.85);
+  }
+
+  // Padrão 'tectonic': cordilheira sinuosa deslocada fora do centro (0.5, 0.5)
+  const ang = ((Math.abs(seed * 19) % 360) * Math.PI) / 180;
+  const shiftSide = ((Math.abs(seed * 29) % 2 === 0 ? 1 : -1)) * (0.14 + (Math.abs(seed * 37) % 100) / 700);
+  const rx = (nx - 0.5) * Math.cos(ang) + (ny - 0.5) * Math.sin(ang);
+  const ry = -(nx - 0.5) * Math.sin(ang) + (ny - 0.5) * Math.cos(ang);
+  const curve = Math.sin(rx * 5.0 + seed * 0.02) * 0.09 + shiftSide;
+  const distToChain = Math.abs(ry - curve);
+  const chainMask = Math.exp(-Math.pow(distToChain / 0.115, 2));
+  // Evita cruzar o extremo oposto ao cortar em torno do centro
+  const extentFade = 1 - smoothstep(0.32, 0.55, Math.abs(rx));
+  return landSupport * chainMask * extentFade * (0.13 + ridge * 0.29) * (0.42 + reliefStrength * 0.85);
+}
+
+export function classifyBiome(elevation, moisture, temperature, allowSnow = false) {
   if (elevation <= 0) {
     return elevation > -0.10 ? 'ocean_shallow' : 'ocean_deep';
   }
-  if (elevation < 0.025 && temperature > 0.30) return 'beach_sand';
-  if (elevation > 0.35 || (elevation > 0.25 && temperature < 0.30)) return 'snow_glacier';
-  if (elevation > 0.24) return 'alpine_rock';
-  if (temperature < 0.24) return moisture > 0.58 ? 'snow_glacier' : 'tundra';
-  if (moisture < 0.30) return temperature > 0.54 ? 'desert_dunes' : 'badlands';
+  if (elevation < 0.024 && temperature > 0.26) return 'beach_sand';
+  if (allowSnow && (elevation > 0.29 || (elevation > 0.22 && temperature < 0.34))) return 'snow_glacier';
+  if (elevation > 0.22) return 'alpine_rock';
+  if (temperature < 0.24) return (allowSnow && moisture > 0.58) ? 'snow_glacier' : 'tundra';
+  if (moisture < 0.30) return temperature > 0.52 ? 'desert_dunes' : 'badlands';
   if (moisture < 0.43) return temperature > 0.58 ? 'savanna' : 'grass_golden';
-  if (moisture > 0.67 && elevation < 0.08 && temperature > 0.42) return 'swamp_mire';
+  if (moisture > 0.67 && elevation < 0.09 && temperature > 0.42) return 'swamp_mire';
   if (moisture > 0.54) return 'forest_floor';
   return 'grass_lush';
 }
@@ -91,30 +218,42 @@ export function sampleWorldField(nx, ny, params = {}) {
   const p = { ...DEFAULT_WORLD_PARAMS, ...params };
   const seed = Number(p.seed) || 14920;
   const rough = clamp01(p.roughness ?? 0.55);
-  const scale = p.archetype === 'archipelago' ? 4.8 : 2.8 + rough * 1.6;
-  const baseNoise = warpedFbm2D(nx * scale + 3.1, ny * scale + 1.7, 5, seed, 0.45 + rough * 0.75);
-  const ridge = ridged2D(nx * (scale * 0.85) + 7.4, ny * (scale * 0.85) + 5.2, 4, seed + 313);
+  const reliefStrength = clamp01(p.relief ?? 0.58);
+  const allowSnow = Boolean(p.allowSnow);
+  const pattern = p.mountainPattern || 'tectonic';
+
+  const scale = p.archetype === 'archipelago' ? 5.2 : 2.8 + rough * 1.5;
+  const baseNoise = warpedFbm2D(nx * scale + 3.1, ny * scale + 1.7, 5, seed, 0.42 + rough * 0.72);
   const detail = fbm2D(nx * 14, ny * 14, 3, seed + 773) - 0.5;
 
-  const mask = archetypeMask(nx, ny, p.archetype);
-  const reliefMix = 0.10 + clamp01(p.relief ?? 0.62) * 0.26;
-  const heightRaw = mask * 0.68 + (baseNoise - 0.42) * 0.48 + (ridge - 0.44) * reliefMix + detail * (0.04 + rough * 0.08);
-  const seaCutoff = 0.09 + (p.seaLevel - 0.48) * 0.55;
-  const elevation = heightRaw - seaCutoff;
+  const mask = archetypeMask(nx, ny, p.archetype, seed);
+  // Base continental suave + ruído costeiro orgânico (sem pico central automático!)
+  const landBase = mask * 0.54 + (baseNoise - 0.48) * 0.28 + detail * (0.035 + rough * 0.075);
+  const seaCutoff = 0.04 + (p.seaLevel - 0.48) * 0.48;
+  const coastBase = landBase - seaCutoff;
+
+  const bump = computeReliefBump(nx, ny, seed, pattern, reliefStrength, rough, coastBase);
+  let elevation = coastBase + bump;
+  if (pattern === 'none' && elevation > 0.14) elevation = 0.14 + (elevation - 0.14) * 0.15;
+  if (pattern === 'rolling' && elevation > 0.18) elevation = 0.18 + (elevation - 0.18) * 0.12;
 
   const moistNoise = fbm2D(nx * 3.4 + 12.1, ny * 3.4 + 4.9, 4, seed + 509);
-  const moisture = clamp01(moistNoise + (p.moisture - 0.5) * 0.65 + (elevation > 0 && elevation < 0.07 ? 0.08 : 0));
-  const latTemp = 1 - Math.abs(ny - 0.5) * 1.75;
-  const tempNoise = (fbm2D(nx * 2.5 + 2, ny * 2.5 + 9, 2, seed + 911) - 0.5) * 0.24;
-  const temperature = clamp01(latTemp - Math.max(0, elevation) * 0.68 + tempNoise);
-  const biome = classifyBiome(elevation, moisture, temperature);
+  const moisture = clamp01(moistNoise + ((p.moisture ?? 0.54) - 0.5) * 0.72 + (elevation > 0 && elevation < 0.065 ? 0.08 : 0));
+
+  const baseTemp = clamp01(p.temperature ?? 0.58);
+  const latFactor = (1 - Math.abs(ny - 0.5) * 0.85);
+  const tempNoise = (fbm2D(nx * 2.5 + 2, ny * 2.5 + 9, 2, seed + 911) - 0.5) * 0.20;
+  const altitudeCooling = pattern === 'none' ? 0 : Math.max(0, elevation) * 0.52;
+  const temperature = clamp01(baseTemp * 0.76 + latFactor * 0.24 - altitudeCooling + tempNoise);
+
+  const biome = classifyBiome(elevation, moisture, temperature, allowSnow);
 
   return { elevation, moisture, temperature, isLand: elevation > 0, biome };
 }
 
 const PREVIEW_BIOME_COLORS = {
-  ocean_deep: [66, 108, 122],
-  ocean_shallow: [122, 168, 174],
+  ocean_deep: [62, 102, 118],
+  ocean_shallow: [120, 168, 174],
   beach_sand: [224, 206, 158],
   snow_glacier: [236, 241, 244],
   alpine_rock: [138, 129, 116],
@@ -161,7 +300,6 @@ export function renderWorldPreview(canvas, params, styleId = 'fantasy_classic') 
     }
   }
 
-  // Contorno costeiro rápido na prévia
   for (let y = 1; y < h - 1; y++) {
     for (let x = 1; x < w - 1; x++) {
       const idx = y * w + x;
@@ -191,13 +329,14 @@ const BIOME_TO_TEX = {
   grass_golden: 'grass_golden',
 };
 
-function generateRiversFromField(grid, gw, gh, width, height, seed, maxRivers = 6) {
+function generateRiversFromField(grid, gw, gh, width, height, seed, maxRivers = 5) {
+  if (maxRivers <= 0) return [];
   const rng = mulberry32(seed + 4091);
   const peaks = [];
   for (let y = 4; y < gh - 4; y += 3) {
     for (let x = 4; x < gw - 4; x += 3) {
       const c = grid[y * gw + x];
-      if (c.elevation > 0.16 && c.moisture > 0.38) {
+      if (c.elevation > 0.11 && c.moisture > 0.30) {
         peaks.push({ x, y, e: c.elevation });
       }
     }
@@ -210,7 +349,7 @@ function generateRiversFromField(grid, gw, gh, width, height, seed, maxRivers = 
 
   for (const pk of peaks) {
     if (rivers.length >= maxRivers) break;
-    if (usedStarts.some((s) => Math.hypot(s.x - pk.x, s.y - pk.y) < gw * 0.14)) continue;
+    if (usedStarts.some((s) => Math.hypot(s.x - pk.x, s.y - pk.y) < gw * 0.13)) continue;
     usedStarts.push(pk);
 
     let cx = pk.x;
@@ -219,7 +358,7 @@ function generateRiversFromField(grid, gw, gh, width, height, seed, maxRivers = 
     const visited = new Set();
     let hitSea = false;
 
-    for (let step = 0; step < 180; step++) {
+    for (let step = 0; step < 200; step++) {
       const k = `${cx},${cy}`;
       if (visited.has(k)) break;
       visited.add(k);
@@ -299,7 +438,6 @@ function findDeepestSeaLabelPos(grid, gw, gh, width, height) {
     for (let x = minX; x < maxX; x += 3) {
       const c = grid[y * gw + x];
       if (c.isLand || c.elevation > -0.08) continue;
-      // Verifica distância mínima aproximada até a terra em anéis
       let minLandDist = 999;
       for (let ry = Math.max(0, y - 16); ry <= Math.min(gh - 1, y + 16); ry += 2) {
         for (let rx = Math.max(0, x - 16); rx <= Math.min(gw - 1, x + 16); rx += 2) {
@@ -323,7 +461,7 @@ function findDeepestSeaLabelPos(grid, gw, gh, width, height) {
   };
 }
 
-function isNearAnyRiver(rivers, x, y, pad = 22) {
+function isNearAnyRiver(rivers, x, y, pad = 24) {
   const pt = { x, y };
   for (const r of rivers) {
     const pts = r.points || [];
@@ -340,6 +478,11 @@ function generateSymbolsAndLabels(grid, gw, gh, width, height, params, layerId, 
   const objects = [];
   const occupied = [];
 
+  const allowSnow = Boolean(params.allowSnow);
+  const pattern = params.mountainPattern || 'tectonic';
+  const forestScale = clamp01(params.forestDensity ?? 0.65);
+  const settlementScale = clamp01(params.settlementDensity ?? 0.60);
+
   const cellAt = (wx, wy) => {
     const gx = Math.max(0, Math.min(gw - 1, Math.floor((wx / width) * gw)));
     const gy = Math.max(0, Math.min(gh - 1, Math.floor((wy / height) * gh)));
@@ -347,10 +490,10 @@ function generateSymbolsAndLabels(grid, gw, gh, width, height, params, layerId, 
   };
 
   const canPlace = (x, y, minDist, allowWater = false, kind = 'nature') => {
-    if (!allowWater && rivers.length && isNearAnyRiver(rivers, x, y, 22)) return false;
+    if (!allowWater && rivers.length && isNearAnyRiver(rivers, x, y, 24)) return false;
     for (const o of occupied) {
       const req = (kind === 'settlement' && o.kind !== 'settlement')
-        ? Math.min(minDist, 52)
+        ? Math.min(minDist, 54)
         : Math.max(minDist, o.r);
       if (Math.hypot(o.x - x, o.y - y) < req) return false;
     }
@@ -359,6 +502,7 @@ function generateSymbolsAndLabels(grid, gw, gh, width, height, params, layerId, 
 
   const pushSym = (packId, assetId, x, y, size, minDist, allowWater = false, kind = 'nature') => {
     if (!canPlace(x, y, minDist, allowWater, kind)) return false;
+    const dim = computeSymbolSize(assetId, size);
     occupied.push({ x, y, r: minDist, kind });
     objects.push({
       id: `gen_${objects.length}_${Math.floor(rng() * 1e6)}`,
@@ -370,16 +514,16 @@ function generateSymbolsAndLabels(grid, gw, gh, width, height, params, layerId, 
       assetId,
       x: Math.round(x),
       y: Math.round(y),
-      width: size,
-      height: size,
-      rotation: Math.round((rng() - 0.5) * 8),
+      width: dim.width,
+      height: dim.height,
+      rotation: Math.round((rng() - 0.5) * 6),
       flipX: rng() > 0.6,
       flipY: false,
       opacity: 1,
       tintStrength: 0,
-      groundBlend: 0.38,
+      groundBlend: 0.36,
       contactShadow: 0.55,
-      baseFeather: 0.25,
+      baseFeather: 0.22,
       blendMode: 'source-over',
       shadow: { on: true, blur: 6, offsetX: 2, offsetY: 4, color: 'rgba(28,20,12,0.34)' },
     });
@@ -387,67 +531,92 @@ function generateSymbolsAndLabels(grid, gw, gh, width, height, params, layerId, 
   };
 
   if (params.autoSymbols) {
-    // 1. Cordilheiras e colinas balanceadas ao longo dos picos
+    // 1. Cordilheiras e colinas conforme padrão escolhido
     let mtnCount = 0;
     let hillCount = 0;
-    for (let i = 0; i < 420; i++) {
-      const wx = 90 + rng() * (width - 180);
-      const wy = 90 + rng() * (height - 180);
+    const maxMtns = pattern === 'none' ? 0 : pattern === 'rolling' ? 0 : 28;
+    const maxHills = pattern === 'none' ? 4 : pattern === 'rolling' ? 30 : 22;
+    for (let i = 0; i < 450 && (mtnCount < maxMtns || hillCount < maxHills); i++) {
+      const wx = 85 + rng() * (width - 170);
+      const wy = 85 + rng() * (height - 170);
       const c = cellAt(wx, wy);
-      if (c.elevation > 0.21 && mtnCount < 28) {
-        const asset = c.elevation > 0.29 || c.temperature < 0.34 ? 'snowmountain' : (rng() > 0.42 ? 'mountain' : 'ridge');
-        if (pushSym('core-atlas', asset, wx, wy, Math.round(84 + rng() * 30), 58)) mtnCount++;
-      } else if (c.elevation > 0.13 && hillCount < 22 && rng() > 0.35) {
-        if (pushSym('core-atlas', c.biome === 'grass_lush' ? 'greenhills' : 'hill', wx, wy, Math.round(74 + rng() * 20), 62)) hillCount++;
+      if (c.elevation > 0.195 && mtnCount < maxMtns) {
+        const useSnow = allowSnow && (c.elevation > 0.27 || c.temperature < 0.34);
+        const asset = useSnow ? 'snowmountain' : (rng() > 0.44 ? 'mountain' : 'ridge');
+        if (pushSym('core-atlas', asset, wx, wy, Math.round(84 + rng() * 28), 60, false, 'mountain')) mtnCount++;
+      } else if (c.elevation > 0.105 && hillCount < maxHills && rng() > 0.34) {
+        const asset = c.biome === 'grass_lush' || c.biome === 'forest_floor' ? 'greenhills' : 'hill';
+        if (pushSym('core-atlas', asset, wx, wy, Math.round(74 + rng() * 20), 64, false, 'mountain')) hillCount++;
       }
     }
 
-    // 2. Cidades, portos, vilas e ruínas estratégicas (antes das florestas para garantir malha urbana e estradas A*)
+    // 2. Cidades, portos costeiros, vilas e torres proporcionais (antes das florestas para garantir malha urbana A*)
+    const maxCapitals = settlementScale >= 0.2 ? 1 : 0;
+    const maxHarbors = settlementScale >= 0.25 ? Math.max(1, Math.round(settlementScale * 3)) : 0;
+    const maxVillages = Math.round(settlementScale * 7);
+    const maxRuins = Math.round(settlementScale * 3);
+
     let capitals = 0;
     let harbors = 0;
     let villages = 0;
     let ruins = 0;
-    for (let i = 0; i < 650 && (capitals < 1 || harbors < 2 || villages < 4 || ruins < 2); i++) {
-      const wx = 100 + rng() * (width - 200);
-      const wy = 100 + rng() * (height - 200);
+    for (let i = 0; i < 820 && (capitals < maxCapitals || harbors < maxHarbors || villages < maxVillages || ruins < maxRuins); i++) {
+      const wx = 95 + rng() * (width - 190);
+      const wy = 95 + rng() * (height - 190);
       const c = cellAt(wx, wy);
-      if (!c.isLand || c.elevation > 0.15) continue;
-      if (c.elevation < 0.055 && harbors < 2) {
-        if (pushSym('core-atlas', 'harbor', wx, wy, 86, 130, false, 'settlement')) harbors++;
-      } else if (capitals < 1 && c.elevation >= 0.04 && c.elevation < 0.145) {
-        if (pushSym('atlas-extended', 'imperial-capital', wx, wy, 108, 145, false, 'settlement')) capitals++;
-      } else if (villages < 4 && c.elevation < 0.135) {
+      if (!c.isLand || c.elevation > 0.16) continue;
+      // Porto estritamente junto à costa (praia baixa)
+      if (c.elevation >= 0.004 && c.elevation < 0.032 && harbors < maxHarbors) {
+        const useDocks = rng() > 0.55;
+        if (pushSym(useDocks ? 'atlas-extended' : 'core-atlas', useDocks ? 'docks' : 'harbor', wx, wy, 82, 130, false, 'settlement')) harbors++;
+      } else if (capitals < maxCapitals && c.elevation >= 0.035 && c.elevation < 0.14) {
+        if (pushSym('atlas-extended', 'imperial-capital', wx, wy, 108, 150, false, 'settlement')) capitals++;
+      } else if (villages < maxVillages && c.elevation >= 0.03 && c.elevation < 0.14) {
         const asset = rng() > 0.72 ? 'castle' : 'village';
         if (pushSym('core-atlas', asset, wx, wy, asset === 'castle' ? 92 : 70, 130, false, 'settlement')) villages++;
-      } else if (ruins < 2) {
-        const ext = rng() > 0.5;
-        if (pushSym(ext ? 'atlas-extended' : 'core-atlas', ext ? 'wizard-tower' : 'ruin', wx, wy, 76, 130, false, 'settlement')) ruins++;
+      } else if (ruins < maxRuins && c.elevation >= 0.03) {
+        const useTower = rng() > 0.52;
+        if (pushSym(
+          useTower ? 'atlas-extended' : 'core-atlas',
+          useTower ? 'wizard-tower' : 'ruin',
+          wx,
+          wy,
+          useTower ? 46 : 74,
+          130,
+          false,
+          'settlement',
+        )) ruins++;
       }
     }
 
-    // 3. Florestas, desertos e pântanos por bioma (preenchendo espaços livres em volta das cidades)
+    // 3. Florestas, desertos e pântanos conforme densidade configurada
+    const maxBio = Math.round(forestScale * 82);
     let bioCount = 0;
-    for (let i = 0; i < 520 && bioCount < 58; i++) {
+    for (let i = 0; i < 650 && bioCount < maxBio; i++) {
       const wx = 80 + rng() * (width - 160);
       const wy = 80 + rng() * (height - 160);
       const c = cellAt(wx, wy);
       if (!c.isLand || c.elevation > 0.18 || c.elevation < 0.022) continue;
-      if (c.biome === 'forest_floor') {
-        const asset = c.temperature < 0.45 ? (rng() > 0.4 ? 'pine' : 'snowpine') : (rng() > 0.45 ? 'oak' : 'forest');
+      if (c.biome === 'forest_floor' || (c.biome === 'grass_lush' && forestScale > 0.72 && rng() > 0.72)) {
+        const asset = (allowSnow && c.temperature < 0.42)
+          ? (rng() > 0.4 ? 'snowpine' : 'pine')
+          : c.temperature < 0.46
+            ? (rng() > 0.45 ? 'pine' : 'forest')
+            : (rng() > 0.42 ? 'oak' : 'forest');
         if (pushSym('core-atlas', asset, wx, wy, Math.round(62 + rng() * 24), 48)) bioCount++;
-      } else if (c.biome === 'desert_dunes' && rng() > 0.45) {
-        if (pushSym('core-atlas', rng() > 0.85 ? 'oasis' : 'dune', wx, wy, Math.round(76 + rng() * 26), 68)) bioCount++;
-      } else if (c.biome === 'swamp_mire' && rng() > 0.4) {
+      } else if (c.biome === 'desert_dunes' && rng() > 0.42) {
+        if (pushSym('core-atlas', rng() > 0.84 ? 'oasis' : 'dune', wx, wy, Math.round(76 + rng() * 24), 68)) bioCount++;
+      } else if (c.biome === 'swamp_mire' && rng() > 0.38) {
         if (pushSym('core-atlas', 'mangrove', wx, wy, Math.round(66 + rng() * 20), 56)) bioCount++;
       }
     }
 
-    // Navio opcional em mar aberto
-    for (let i = 0; i < 80; i++) {
-      const wx = 140 + rng() * (width - 280);
-      const wy = 140 + rng() * (height - 280);
+    // Navio opcional em mar aberto (proporcional e sem fundo branco)
+    for (let i = 0; i < 90; i++) {
+      const wx = 130 + rng() * (width - 260);
+      const wy = 130 + rng() * (height - 260);
       const c = cellAt(wx, wy);
-      if (c.elevation < -0.14 && pushSym('atlas-extended', 'sailing-ship', wx, wy, 82, 120, true)) break;
+      if (c.elevation < -0.13 && pushSym('atlas-extended', 'sailing-ship', wx, wy, 76, 120, true, 'water')) break;
     }
   }
 
@@ -467,16 +636,31 @@ function generateSymbolsAndLabels(grid, gw, gh, width, height, params, layerId, 
     if (lc > 10) {
       const cenX = lx / lc;
       const cenY = ly / lc;
+      const halfSpanCells = Math.max(8, Math.round((130 / Math.max(1, width)) * gw));
       let bestPos = { x: Math.round((cenX / gw) * width), y: Math.round((cenY / gh) * height) };
       let bestScore = -Infinity;
-      for (let y = Math.floor(gh * 0.2); y < Math.ceil(gh * 0.8); y += 4) {
-        for (let x = Math.floor(gw * 0.2); x < Math.ceil(gw * 0.8); x += 4) {
+
+      for (let y = Math.floor(gh * 0.18); y < Math.ceil(gh * 0.82); y += 3) {
+        for (let x = Math.floor(gw * 0.18); x < Math.ceil(gw * 0.82); x += 3) {
           const c = grid[y * gw + x];
-          if (!c.isLand || c.elevation > 0.18) continue;
+          if (!c.isLand || c.elevation > 0.17) continue;
+
+          // Avalia a faixa horizontal inteira do texto contra montanhas, água e símbolos
+          let maxElevSpan = c.elevation;
+          let seaCount = 0;
+          for (let dx = -halfSpanCells; dx <= halfSpanCells; dx += 4) {
+            const sx = clamp(x + dx, 0, gw - 1);
+            const sc = grid[y * gw + sx];
+            if (!sc.isLand) seaCount++;
+            if (sc.elevation > maxElevSpan) maxElevSpan = sc.elevation;
+          }
+          const wx = (x / gw) * width;
+          const wy = (y / gh) * height;
+          const symHit = occupied.some((o) => Math.abs(o.x - wx) < 130 && Math.abs(o.y - wy) < 42) ? 1.3 : 0;
           const dCent = Math.hypot(x - cenX, y - cenY) / Math.max(1, gw * 0.35);
-          const mtnPenalty = c.elevation > 0.13 ? (c.elevation - 0.13) * 14 : 0;
-          const shorePenalty = c.elevation < 0.03 ? 0.55 : 0;
-          const score = 1.2 - dCent - mtnPenalty - shorePenalty;
+          const mtnPenalty = maxElevSpan > 0.14 ? (maxElevSpan - 0.14) * 18 : 0;
+          const shorePenalty = (c.elevation < 0.025 ? 0.55 : 0) + seaCount * 0.18;
+          const score = 1.4 - dCent * 0.85 - mtnPenalty - shorePenalty - symHit;
           if (score > bestScore) {
             bestScore = score;
             bestPos = {
@@ -589,6 +773,33 @@ function generateSymbolsAndLabels(grid, gw, gh, width, height, params, layerId, 
   return objects;
 }
 
+function sampleFieldBilinear(grid, gw, gh, u, v) {
+  const gx = clamp(u * gw - 0.5, 0, gw - 1.0001);
+  const gy = clamp(v * gh - 0.5, 0, gh - 1.0001);
+  const x0 = gx | 0;
+  const y0 = gy | 0;
+  const x1 = Math.min(gw - 1, x0 + 1);
+  const y1 = Math.min(gh - 1, y0 + 1);
+  const fx = gx - x0;
+  const fy = gy - y0;
+
+  const c00 = grid[y0 * gw + x0];
+  const c10 = grid[y0 * gw + x1];
+  const c01 = grid[y1 * gw + x0];
+  const c11 = grid[y1 * gw + x1];
+
+  const w00 = (1 - fx) * (1 - fy);
+  const w10 = fx * (1 - fy);
+  const w01 = (1 - fx) * fy;
+  const w11 = fx * fy;
+
+  return {
+    elevation: c00.elevation * w00 + c10.elevation * w10 + c01.elevation * w01 + c11.elevation * w11,
+    moisture: c00.moisture * w00 + c10.moisture * w10 + c01.moisture * w01 + c11.moisture * w11,
+    temperature: c00.temperature * w00 + c10.temperature * w10 + c01.temperature * w01 + c11.temperature * w11,
+  };
+}
+
 export function generateWorldData(width, height, params = {}, layerId = 'main', styleId = 'fantasy_classic') {
   const p = { ...DEFAULT_WORLD_PARAMS, ...params };
   const seed = Number(p.seed) || 14920;
@@ -604,7 +815,8 @@ export function generateWorldData(width, height, params = {}, layerId = 'main', 
     }
   }
 
-  const rivers = p.autoRivers ? generateRiversFromField(grid, gw, gh, width, height, seed, 6) : [];
+  const maxRivers = p.autoRivers ? Math.max(0, Math.round(p.riverCount ?? 5)) : 0;
+  const rivers = generateRiversFromField(grid, gw, gh, width, height, seed, maxRivers);
   for (const r of rivers) r.layerId = layerId;
   const symAndLabels = generateSymbolsAndLabels(grid, gw, gh, width, height, p, layerId, rivers);
   let roads = [];
@@ -637,54 +849,38 @@ export function generateWorldData(width, height, params = {}, layerId = 'main', 
     return { grid, gw, gh, objects, maskCanvas: null, paintCanvas: null, waterCanvas: null };
   }
 
-  // Gera máscara nítida em escala 1x via amostragem bilinear do campo de elevação
+  // Máscara nítida em alta resolução bilinear (zero degraus pixelados em zoom 200%)
+  const rw = Math.min(width, 960);
+  const rh = Math.max(160, Math.round((rw * height) / width));
+
   const maskCanvas = document.createElement('canvas');
   maskCanvas.width = width;
   maskCanvas.height = height;
   const mctx = maskCanvas.getContext('2d');
   const maskSmall = document.createElement('canvas');
-  maskSmall.width = gw;
-  maskSmall.height = gh;
+  maskSmall.width = rw;
+  maskSmall.height = rh;
   const msCtx = maskSmall.getContext('2d');
-  const mImg = msCtx.createImageData(gw, gh);
+  const mImg = msCtx.createImageData(rw, rh);
 
-  // Paint & Water em 0.5x para textura rica e suave sem custo excessivo
-  const pw = Math.max(256, Math.round(width * 0.5));
-  const ph = Math.max(160, Math.round(height * 0.5));
   const paintCanvas = document.createElement('canvas');
   paintCanvas.width = width;
   paintCanvas.height = height;
   const paintSmall = document.createElement('canvas');
-  paintSmall.width = pw;
-  paintSmall.height = ph;
+  paintSmall.width = rw;
+  paintSmall.height = rh;
   const psCtx = paintSmall.getContext('2d');
-  const pImg = psCtx.createImageData(pw, ph);
+  const pImg = psCtx.createImageData(rw, rh);
 
   const waterCanvas = document.createElement('canvas');
   waterCanvas.width = width;
   waterCanvas.height = height;
   const waterSmall = document.createElement('canvas');
-  waterSmall.width = pw;
-  waterSmall.height = ph;
+  waterSmall.width = rw;
+  waterSmall.height = rh;
   const wsCtx = waterSmall.getContext('2d');
-  const wImg = wsCtx.createImageData(pw, ph);
+  const wImg = wsCtx.createImageData(rw, rh);
 
-  for (let i = 0; i < gw * gh; i++) {
-    const e = grid[i].elevation;
-    const pIdx = i * 4;
-    if (e > -0.008) {
-      const a = e >= 0.008 ? 255 : Math.round(((e + 0.008) / 0.016) * 255);
-      mImg.data[pIdx] = 215;
-      mImg.data[pIdx + 1] = 206;
-      mImg.data[pIdx + 2] = 176;
-      mImg.data[pIdx + 3] = a;
-    }
-  }
-  msCtx.putImageData(mImg, 0, 0);
-  mctx.imageSmoothingEnabled = true;
-  mctx.drawImage(maskSmall, 0, 0, width, height);
-
-  // Pre-carrega buffers RGBA 256x256 de cada bioma para mistura texturizada pixel-a-pixel
   const texPixels = {};
   if (p.autoBiomes) {
     for (const [b, texId] of Object.entries(BIOME_TO_TEX)) {
@@ -698,55 +894,102 @@ export function generateWorldData(width, height, params = {}, layerId = 'main', 
   const style = getAtlasStyle(styleId);
   const shallowTint = style.id === 'dark_fantasy' ? [55, 86, 108] : style.id === 'vintage_parchment' ? [208, 194, 156] : [132, 194, 198];
   const deepTint = style.id === 'dark_fantasy' ? [8, 12, 22] : [20, 44, 62];
+  const allowSnow = Boolean(p.allowSnow);
 
-  for (let y = 0; y < ph; y++) {
-    const gy = Math.min(gh - 1, Math.floor((y / ph) * gh));
-    for (let x = 0; x < pw; x++) {
-      const gx = Math.min(gw - 1, Math.floor((x / pw) * gw));
-      const cell = grid[gy * gw + gx];
-      const idx = (y * pw + x) * 4;
-      const ti = (((y * 2) & 255) * 256 + ((x * 2) & 255)) * 4;
+  for (let y = 0; y < rh; y++) {
+    const ny = (y + 0.5) / rh;
+    for (let x = 0; x < rw; x++) {
+      const nx = (x + 0.5) / rw;
+      const cell = sampleFieldBilinear(grid, gw, gh, nx, ny);
+      const pIdx = (y * rw + x) * 4;
 
+      // 1. Máscara costeira anti-aliased por interpolação bilinear contínua
+      if (cell.elevation > -0.005) {
+        const a = cell.elevation >= 0.005 ? 255 : Math.round(((cell.elevation + 0.005) / 0.010) * 255);
+        mImg.data[pIdx] = 215;
+        mImg.data[pIdx + 1] = 206;
+        mImg.data[pIdx + 2] = 176;
+        mImg.data[pIdx + 3] = a;
+      }
+
+      // 2. Biomas com splatting suave em aquarela e amostragem 1:1 de textura
       if (p.autoBiomes && cell.elevation > -0.025) {
-        const src = texPixels[cell.biome] || texPixels.grass_lush;
-        const bioNoise = (fbm2D(x * 0.045, y * 0.045, 3, seed + 613) - 0.5) * 0.11;
-        const altBiome = classifyBiome(cell.elevation + bioNoise * 0.5, clamp01(cell.moisture + bioNoise), cell.temperature);
-        const srcAlt = texPixels[altBiome];
+        const ti = ((y & 255) * 256 + (x & 255)) * 4;
+        const bioNoise = (fbm2D(x * 0.035, y * 0.035, 3, seed + 613) - 0.5) * 0.09;
+        const wElev = cell.elevation + bioNoise * 0.35;
+        const wMoist = clamp01(cell.moisture + bioNoise);
+        const wTemp = clamp01(cell.temperature + bioNoise * 0.28);
+
+        const primaryBiome = classifyBiome(wElev, wMoist, wTemp, allowSnow);
+        const src = texPixels[primaryBiome] || texPixels.grass_lush;
+
+        // Mistura orgânica suave na fronteira de altitude e umidade (sem degraus duros!)
+        const secondBiome = classifyBiome(
+          cell.elevation - bioNoise * 0.4,
+          clamp01(cell.moisture - bioNoise * 0.7),
+          cell.temperature,
+          allowSnow,
+        );
+        const src2 = texPixels[secondBiome];
+
         if (src) {
-          if (srcAlt && altBiome !== cell.biome) {
-            const blend = 0.35;
-            pImg.data[idx] = Math.round(src[ti] * (1 - blend) + srcAlt[ti] * blend);
-            pImg.data[idx + 1] = Math.round(src[ti + 1] * (1 - blend) + srcAlt[ti + 1] * blend);
-            pImg.data[idx + 2] = Math.round(src[ti + 2] * (1 - blend) + srcAlt[ti + 2] * blend);
-          } else {
-            pImg.data[idx] = src[ti];
-            pImg.data[idx + 1] = src[ti + 1];
-            pImg.data[idx + 2] = src[ti + 2];
+          let r = src[ti], g = src[ti + 1], b = src[ti + 2];
+          if (src2 && secondBiome !== primaryBiome) {
+            const blend = 0.42;
+            r = Math.round(r * (1 - blend) + src2[ti] * blend);
+            g = Math.round(g * (1 - blend) + src2[ti + 1] * blend);
+            b = Math.round(b * (1 - blend) + src2[ti + 2] * blend);
           }
-          pImg.data[idx + 3] = cell.biome === 'beach_sand' ? 210 : 225;
+          // Transição suave entre praia -> planície e encosta -> neve sem borda quadrada
+          if (primaryBiome === 'beach_sand' && wElev > 0.015) {
+            const inner = texPixels[classifyBiome(0.06, wMoist, wTemp, allowSnow)] || texPixels.grass_lush;
+            if (inner) {
+              const k = smoothstep(0.014, 0.028, wElev);
+              r = Math.round(r * (1 - k) + inner[ti] * k);
+              g = Math.round(g * (1 - k) + inner[ti + 1] * k);
+              b = Math.round(b * (1 - k) + inner[ti + 2] * k);
+            }
+          } else if (allowSnow && primaryBiome === 'snow_glacier' && texPixels.alpine_rock && wElev < 0.33) {
+            const k = smoothstep(0.22, 0.33, wElev);
+            const rock = texPixels.alpine_rock;
+            r = Math.round(rock[ti] * (1 - k) + r * k);
+            g = Math.round(rock[ti + 1] * (1 - k) + g * k);
+            b = Math.round(rock[ti + 2] * (1 - k) + b * k);
+          }
+
+          pImg.data[pIdx] = r;
+          pImg.data[pIdx + 1] = g;
+          pImg.data[pIdx + 2] = b;
+          pImg.data[pIdx + 3] = primaryBiome === 'beach_sand' ? 205 : 224;
         }
       }
 
+      // 3. Profundidade oceânica suave
       if (cell.elevation <= 0) {
         if (cell.elevation > -0.14) {
           const t = 1 - Math.abs(cell.elevation) / 0.14;
-          wImg.data[idx] = shallowTint[0];
-          wImg.data[idx + 1] = shallowTint[1];
-          wImg.data[idx + 2] = shallowTint[2];
-          wImg.data[idx + 3] = Math.round(t * 115);
+          wImg.data[pIdx] = shallowTint[0];
+          wImg.data[pIdx + 1] = shallowTint[1];
+          wImg.data[pIdx + 2] = shallowTint[2];
+          wImg.data[pIdx + 3] = Math.round(t * 115);
         } else if (cell.elevation < -0.26) {
           const t = Math.min(1, (-cell.elevation - 0.26) / 0.35);
-          wImg.data[idx] = deepTint[0];
-          wImg.data[idx + 1] = deepTint[1];
-          wImg.data[idx + 2] = deepTint[2];
-          wImg.data[idx + 3] = Math.round(t * 90);
+          wImg.data[pIdx] = deepTint[0];
+          wImg.data[pIdx + 1] = deepTint[1];
+          wImg.data[pIdx + 2] = deepTint[2];
+          wImg.data[pIdx + 3] = Math.round(t * 90);
         }
       }
     }
   }
 
+  msCtx.putImageData(mImg, 0, 0);
+  mctx.imageSmoothingEnabled = true;
+  mctx.drawImage(maskSmall, 0, 0, width, height);
+
   psCtx.putImageData(pImg, 0, 0);
   const pOutCtx = paintCanvas.getContext('2d');
+  pOutCtx.imageSmoothingEnabled = true;
   pOutCtx.drawImage(paintSmall, 0, 0, width, height);
 
   if (p.autoSymbols) {
@@ -758,14 +1001,16 @@ export function generateWorldData(width, height, params = {}, layerId = 'main', 
         : /forest|oak|pine|tree/.test(aid) ? 'forest'
         : /mangrove/.test(aid) ? 'swamp'
         : /dune|oasis/.test(aid) ? 'desert'
-        : /ship|kraken/.test(aid) ? 'water'
         : 'settlement';
-      paintAutoGroundOnCanvas(pOutCtx, o.x, o.y, o.width || 80, gk);
+      if (!shouldPaintAutoGround(aid, { groundKind: gk })) continue;
+      paintAutoGroundOnCanvas(pOutCtx, o.x, o.y, o.width || 80, gk, aid);
     }
   }
 
   wsCtx.putImageData(wImg, 0, 0);
-  waterCanvas.getContext('2d').drawImage(waterSmall, 0, 0, width, height);
+  const wOutCtx = waterCanvas.getContext('2d');
+  wOutCtx.imageSmoothingEnabled = true;
+  wOutCtx.drawImage(waterSmall, 0, 0, width, height);
 
   return { grid, gw, gh, objects, maskCanvas, paintCanvas, waterCanvas };
 }

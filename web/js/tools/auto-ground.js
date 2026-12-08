@@ -1,19 +1,19 @@
 import { drawStrokeIntoContext } from '../engine/terrain-chunks.js';
+import { shouldPaintAutoGround } from '../engine/asset-metrics.js';
 
 const GROUND_MAP = {
-  mountain: { mode: 'paint', tex: 'alpine_rock', opacity: 0.34, softness: 0.85, scale: 1.55 },
-  snowmountain: { mode: 'paint', tex: 'snow_glacier', opacity: 0.32, softness: 0.85, scale: 1.45 },
-  forest: { mode: 'paint', tex: 'forest_floor', opacity: 0.38, softness: 0.86, scale: 1.45 },
-  desert: { mode: 'paint', tex: 'desert_dunes', opacity: 0.32, softness: 0.86, scale: 1.45 },
-  swamp: { mode: 'paint', tex: 'swamp_mire', opacity: 0.38, softness: 0.86, scale: 1.4 },
-  settlement: { mode: 'paint', tex: 'dirtfloor', opacity: 0.34, softness: 0.88, scale: 1.4 },
-  arcane: { mode: 'paint', tex: 'volcanic_ash', opacity: 0.32, softness: 0.88, scale: 1.35 },
-  water: { mode: 'water_paint', tex: 'ocean_turquoise', opacity: 0.28, softness: 0.88, scale: 1.5 },
+  mountain: { mode: 'paint', tex: 'alpine_rock', opacity: 0.28, softness: 0.88, scale: 1.5 },
+  snowmountain: { mode: 'paint', tex: 'snow_glacier', opacity: 0.26, softness: 0.88, scale: 1.4 },
+  forest: { mode: 'paint', tex: 'forest_floor', opacity: 0.32, softness: 0.9, scale: 1.45 },
+  desert: { mode: 'paint', tex: 'desert_dunes', opacity: 0.28, softness: 0.9, scale: 1.45 },
+  swamp: { mode: 'paint', tex: 'swamp_mire', opacity: 0.32, softness: 0.9, scale: 1.4 },
+  settlement: { mode: 'paint', tex: 'dirtfloor', opacity: 0.28, softness: 0.9, scale: 1.35 },
+  arcane: { mode: 'paint', tex: 'volcanic_ash', opacity: 0.28, softness: 0.9, scale: 1.35 },
 };
 
 /** Pinta saia orgânica em 2 passes diretamente no chunkStore para ancoragem do carimbo ao solo. */
-export function applyAutoGroundFootprint(chunks, terrainLayerId, x, y, size, groundKind) {
-  if (!chunks || !terrainLayerId || !groundKind || groundKind === 'none') return false;
+export function applyAutoGroundFootprint(chunks, terrainLayerId, x, y, size, groundKind, assetId = '') {
+  if (!chunks || !terrainLayerId || !shouldPaintAutoGround(assetId, { groundKind })) return false;
   const spec = GROUND_MAP[groundKind] || GROUND_MAP.settlement;
   const seed = Math.round(x * 31 + y * 17) >>> 0;
   const ay = y + size * 0.28;
@@ -47,8 +47,8 @@ export function applyAutoGroundFootprint(chunks, terrainLayerId, x, y, size, gro
 }
 
 /** Pinta saia orgânica em Canvas2D livre (usado na geração procedural de mundos). */
-export function paintAutoGroundOnCanvas(paintCtx, x, y, size, groundKind) {
-  if (!paintCtx || !groundKind || groundKind === 'none' || groundKind === 'water') return false;
+export function paintAutoGroundOnCanvas(paintCtx, x, y, size, groundKind, assetId = '') {
+  if (!paintCtx || !shouldPaintAutoGround(assetId, { groundKind })) return false;
   const spec = GROUND_MAP[groundKind] || GROUND_MAP.settlement;
   const seed = Math.round(x * 31 + y * 17) >>> 0;
   drawStrokeIntoContext(paintCtx, {

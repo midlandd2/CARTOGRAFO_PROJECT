@@ -1,4 +1,5 @@
 import { mulberry32 } from '../engine/prng.js';
+import { computeSymbolSize } from '../engine/asset-metrics.js';
 
 export function scatterAt(center, options, accept = () => true, rand = mulberry32(Date.now())) {
   const {
@@ -13,12 +14,16 @@ export function scatterAt(center, options, accept = () => true, rand = mulberry3
     randomFlip = true,
     tint = null,
     tintStrength = 0,
+    groundBlend = 0.38,
+    contactShadow = 0.55,
+    baseFeather = 0.25,
     shadow = null,
     existingPoints = [],
     layerId = 'main',
     groupId = null,
     width = 1600,
     height = 1000,
+    spRect = null,
   } = options;
 
   const placed = [];
@@ -39,6 +44,7 @@ export function scatterAt(center, options, accept = () => true, rand = mulberry3
     allPts.push({ x, y });
     const scale = 1 + (rand() - 0.5) * 2 * variation;
     const s = Math.max(16, Math.round(size * scale));
+    const dim = computeSymbolSize(assetId, s, spRect);
     const rot = Math.round((rand() - 0.5) * 2 * rotation);
     placed.push({
       id: `sym_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -51,14 +57,17 @@ export function scatterAt(center, options, accept = () => true, rand = mulberry3
       assetId,
       x,
       y,
-      width: s,
-      height: s,
+      width: dim.width,
+      height: dim.height,
       rotation: rot,
       flipX: randomFlip ? rand() > 0.55 : false,
       flipY: false,
       opacity: 1,
       ...(tint ? { tint } : {}),
       tintStrength: tint ? tintStrength : 0,
+      groundBlend,
+      contactShadow,
+      baseFeather,
       blendMode: 'source-over',
       shadow: shadow || { on: true, blur: 6, offsetX: 2, offsetY: 4, color: 'rgba(28,20,12,0.34)' },
     });
