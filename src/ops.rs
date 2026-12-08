@@ -192,35 +192,67 @@ pub fn apply_op(
             };
         }
         "obj.reorder" => {
-            let ids: Vec<String> = serde_json::from_value(op.payload["ids"].clone())
-                .map_err(|_| "Lista de IDs inválida.".to_string())?;
-            let dir = op.payload["direction"].as_i64().unwrap_or(0);
-            if dir != 1 && dir != -1 {
-                return Err("Direção deve ser 1 ou -1.".into());
-            }
+            let ids: Vec<String> = if let Ok(list) = serde_json::from_value::<Vec<String>>(op.payload["ids"].clone()) {
+                list
+            } else if let Some(single) = op.payload["id"].as_str() {
+                vec![single.to_string()]
+            } else {
+                return Err("Lista de IDs inválida.".into());
+            };
             let prev_order: Vec<String> = candidate.objects.iter().map(|o| o.id().to_string()).collect();
             let selected: std::collections::HashSet<&str> = ids.iter().map(|s| s.as_str()).collect();
-            let indices: Vec<usize> = if dir > 0 {
-                (0..candidate.objects.len()).rev().collect()
-            } else {
-                (0..candidate.objects.len()).collect()
-            };
-            for i in indices {
-                if !selected.contains(candidate.objects[i].id()) {
-                    continue;
+
+            match op.payload["direction"].as_str() {
+                Some("front") => {
+                    let mut rest = Vec::with_capacity(candidate.objects.len());
+                    let mut moved = Vec::new();
+                    for o in candidate.objects.drain(..) {
+                        if selected.contains(o.id()) { moved.push(o); } else { rest.push(o); }
+                    }
+                    candidate.objects = rest;
+                    candidate.objects.extend(moved);
                 }
-                let mut j: isize = (i as isize) + (dir as isize);
-                while j >= 0
-                    && (j as usize) < candidate.objects.len()
-                    && candidate.objects[j as usize].layer_id() != candidate.objects[i].layer_id()
-                {
-                    j += dir as isize;
+                Some("back") => {
+                    let mut moved = Vec::new();
+                    let mut rest = Vec::with_capacity(candidate.objects.len());
+                    for o in candidate.objects.drain(..) {
+                        if selected.contains(o.id()) { moved.push(o); } else { rest.push(o); }
+                    }
+                    candidate.objects = moved;
+                    candidate.objects.extend(rest);
                 }
-                if j >= 0
-                    && (j as usize) < candidate.objects.len()
-                    && !selected.contains(candidate.objects[j as usize].id())
-                {
-                    candidate.objects.swap(i, j as usize);
+                dir_str => {
+                    let dir = match dir_str {
+                        Some("forward") => 1,
+                        Some("backward") => -1,
+                        _ => op.payload["direction"].as_i64().unwrap_or(0),
+                    };
+                    if dir != 1 && dir != -1 {
+                        return Err("Direção deve ser 1, -1, front, back, forward ou backward.".into());
+                    }
+                    let indices: Vec<usize> = if dir > 0 {
+                        (0..candidate.objects.len()).rev().collect()
+                    } else {
+                        (0..candidate.objects.len()).collect()
+                    };
+                    for i in indices {
+                        if !selected.contains(candidate.objects[i].id()) {
+                            continue;
+                        }
+                        let mut j: isize = (i as isize) + (dir as isize);
+                        while j >= 0
+                            && (j as usize) < candidate.objects.len()
+                            && candidate.objects[j as usize].layer_id() != candidate.objects[i].layer_id()
+                        {
+                            j += dir as isize;
+                        }
+                        if j >= 0
+                            && (j as usize) < candidate.objects.len()
+                            && !selected.contains(candidate.objects[j as usize].id())
+                        {
+                            candidate.objects.swap(i, j as usize);
+                        }
+                    }
                 }
             }
             let new_order: Vec<String> = candidate.objects.iter().map(|o| o.id().to_string()).collect();
@@ -532,5 +564,34 @@ mod tests {
         let blocked = OpEnvelope::patch("op4", 4, "t1", json!({ "x": 100.0 }), json!({ "x": 150.0 }));
         assert!(apply_op(&mut doc, &mut auth, "alice", 5, &blocked).is_err());
         assert!(apply_op(&mut doc, &mut auth, "alice", 5, &OpEnvelope::layer_delete("op5", 4, "main")).is_err());
+    }
+
+    #[test]
+    fn obj_reorder_supports_string_and_numeric_directions() {
+        let mut doc = create_blank("m2".into(), "Reorder".into(), MapMode::Atlas, 1600, 1000);
+        doc.objects.push(MapObject::sample_symbol("s1", "main", None));
+        doc.objects.push(MapObject::sample_symbol("s2", "main", None));
+        doc.objects.push(MapObject::sample_symbol("s3", "main", None));
+        let mut auth = FieldAuthorship::default();
+
+        let front = OpEnvelope::new("r1", 1, "obj.reorder", json!({ "id": "s1", "direction": "front" }));
+        let out_front = apply_op(&mut doc, &mut auth, "alice", 2, &front).unwrap();
+        let ids: Vec<&str> = doc.objects.iter().map(|o| o.id()).collect();
+        assert_eq!(ids, vec!["s2", "s3", "s1"]);
+
+        let (inv_k, inv_p) = out_front.inverse_op.unwrap();
+        apply_op(&mut doc, &mut auth, "alice", 3, &OpEnvelope::new("r1u", 2, &inv_k, inv_p)).unwrap();
+        let ids_restored: Vec<&str> = doc.objects.iter().map(|o| o.id()).collect();
+        assert_eq!(ids_restored, vec!["s1", "s2", "s3"]);
+
+        let back = OpEnvelope::new("r2", 3, "obj.reorder", json!({ "ids": ["s3"], "direction": "back" }));
+        apply_op(&mut doc, &mut auth, "alice", 4, &back).unwrap();
+        let ids_back: Vec<&str> = doc.objects.iter().map(|o| o.id()).collect();
+        assert_eq!(ids_back, vec!["s3", "s1", "s2"]);
+
+        let fwd = OpEnvelope::new("r3", 4, "obj.reorder", json!({ "id": "s3", "direction": "forward" }));
+        apply_op(&mut doc, &mut auth, "alice", 5, &fwd).unwrap();
+        let ids_fwd: Vec<&str> = doc.objects.iter().map(|o| o.id()).collect();
+        assert_eq!(ids_fwd, vec!["s1", "s3", "s2"]);
     }
 }

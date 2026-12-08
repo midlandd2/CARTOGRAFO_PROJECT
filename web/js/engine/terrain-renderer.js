@@ -1,6 +1,7 @@
 import { CHUNK_SIZE } from './terrain-chunks.js';
 import { getTextureCanvas } from './textures.js';
 import { computeHillshadeRgba } from './hillshade.js';
+import { getRiverSignature, carveRiversIntoMask, paintRiverBanksOnLand, paintRiverWaterDetails } from './river-renderer.js';
 
 function makeOffscreen(w, h) {
   const c = document.createElement('canvas');
@@ -156,6 +157,7 @@ export class TerrainCompositor {
       tc.oceanTexture || 'ocean_classic',
       tc.hillshadeStrength ?? 0.32,
       tc.hillshadeAngle ?? 315,
+      getRiverSignature(doc),
       bg.kind || '',
       bg.preset || '',
       bg.color || '',
@@ -228,7 +230,10 @@ export class TerrainCompositor {
 
     if (!chunkMap?.size) return;
 
-    // 2. Composição da máscara e da pintura de terra
+    // 2. Composição da máscara e da pintura de terra (+ rios esculpidos não-destrutivos)
+    const carvedRivers = (doc.objects || []).filter(
+      (o) => !o.hidden && o.type === 'path' && o.preset === 'river' && (o.points?.length || 0) >= 2 && (o.riverStyle || 'carved') !== 'flat',
+    );
     this._maskWork = this._ensureSize(this._maskWork, w, h);
     const mctx = this._maskWork.getContext('2d');
     mctx.clearRect(0, 0, w, h);
@@ -240,6 +245,9 @@ export class TerrainCompositor {
       }
     }
     if (!hasLand) return;
+    if (carvedRivers.length) {
+      carveRiversIntoMask(mctx, carvedRivers);
+    }
 
     // 3. Campo de distância reduzido para batimetria, ondas concêntricas, hachuras e chanfro interno
     const dfScale = Math.min(0.42, 680 / Math.max(w, h));
@@ -359,6 +367,11 @@ export class TerrainCompositor {
       ctx.restore();
     }
 
+    // 4b. Detalhes de correnteza e profundidade dentro das calhas de rios esculpidos
+    if (carvedRivers.length) {
+      paintRiverWaterDetails(ctx, carvedRivers);
+    }
+
     // 5. Continente: textura base de pergaminho/solo + pintura de bioma recortada dentro da máscara
     this._landWork = this._ensureSize(this._landWork, w, h);
     const lctx = this._landWork.getContext('2d');
@@ -430,6 +443,11 @@ export class TerrainCompositor {
       lctx.globalCompositeOperation = 'multiply';
       lctx.drawImage(this._dfCanvas, 0, 0, w, h);
       lctx.restore();
+    }
+
+    // Margens úmidas / barrancos naturais dos rios esculpidos
+    if (carvedRivers.length) {
+      paintRiverBanksOnLand(lctx, carvedRivers, tc.coastColor);
     }
 
     // Recorta tudo exatamente na silhueta da terra

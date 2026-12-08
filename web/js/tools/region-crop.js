@@ -1,5 +1,6 @@
 import { parseScaleLabel } from './ruler.js';
 import { CHUNK_SIZE } from '../engine/terrain-chunks.js';
+import { clamp } from '../engine/geometry.js';
 
 /** Recalcula rótulo de escala para um mapa regional recortado preservando proporcionalidade geográfica. */
 export function computeRegionalScale(sourceScaleLabel, cropWidth, docWidth, targetWidth) {
@@ -21,18 +22,22 @@ export function remapObjectsForCrop(objects = [], cropRect, targetW, targetH, la
   for (const obj of objects) {
     if (obj.hidden) continue;
     if (obj.type === 'symbol' || obj.type === 'text' || obj.type === 'pin') {
-      if (
-        obj.x < cropRect.x - pad ||
-        obj.y < cropRect.y - pad ||
-        obj.x > cropRect.x + cropRect.w + pad ||
-        obj.y > cropRect.y + cropRect.h + pad
-      ) continue;
+      const pPts = obj.type === 'text' && obj.pathPoints?.length >= 2 ? obj.pathPoints : null;
+      const inBox = (pt) => pt.x >= cropRect.x - pad && pt.y >= cropRect.y - pad && pt.x <= cropRect.x + cropRect.w + pad && pt.y <= cropRect.y + cropRect.h + pad;
+      const touches = pPts ? pPts.some(inBox) : inBox(obj);
+      if (!touches) continue;
       const clone = structuredClone(obj);
       clone.id = `rc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       clone.layerId = layerId;
       delete clone.groupId;
-      clone.x = Math.round((obj.x - cropRect.x) * sx);
-      clone.y = Math.round((obj.y - cropRect.y) * sy);
+      clone.x = clamp(Math.round((obj.x - cropRect.x) * sx), 0, targetW);
+      clone.y = clamp(Math.round((obj.y - cropRect.y) * sy), 0, targetH);
+      if (pPts) {
+        clone.pathPoints = pPts.map((p) => ({
+          x: clamp(Math.round((p.x - cropRect.x) * sx * 10) / 10, 0, targetW),
+          y: clamp(Math.round((p.y - cropRect.y) * sy * 10) / 10, 0, targetH),
+        }));
+      }
       if (obj.type === 'symbol') {
         clone.width = Math.min(480, Math.round((obj.width || 80) * scaleAvg));
         clone.height = Math.min(480, Math.round((obj.height || 80) * scaleAvg));
@@ -52,8 +57,8 @@ export function remapObjectsForCrop(objects = [], cropRect, targetW, targetH, la
       delete clone.groupId;
       clone.points = pts.map((p) => ({
         ...p,
-        x: Math.round((p.x - cropRect.x) * sx * 10) / 10,
-        y: Math.round((p.y - cropRect.y) * sy * 10) / 10,
+        x: clamp(Math.round((p.x - cropRect.x) * sx * 10) / 10, -Math.round(targetW * 0.15), Math.round(targetW * 1.15)),
+        y: clamp(Math.round((p.y - cropRect.y) * sy * 10) / 10, -Math.round(targetH * 0.15), Math.round(targetH * 1.15)),
       }));
       if (clone.width) clone.width = Math.min(42, Math.max(1.5, Math.round(clone.width * Math.min(2.2, scaleAvg) * 10) / 10));
       out.push(clone);

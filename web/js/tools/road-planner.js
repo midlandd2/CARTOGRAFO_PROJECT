@@ -451,14 +451,16 @@ export function planRoadNetwork({
       points: pts.map((p) => ({ x: p.x, y: p.y })),
       smooth: true,
       preset: 'road',
-      width: 3.6,
+      width: idx === 0 ? 7.5 : 6.0,
       taperStart: 1,
       taperEnd: 1,
       strokeColor: '#8d6c47',
       outlineColor: '#3f2c1b',
-      outlineWidth: 1.3,
-      dash: [6, 4],
-      opacity: 0.92,
+      outlineWidth: 1.2,
+      dash: [],
+      roadTexture: idx === 0 ? 'cobblestone' : 'dirt_track',
+      roadBlend: 0.72,
+      opacity: 0.94,
     });
 
     if (includeBridges && rivers.length) {

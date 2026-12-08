@@ -160,6 +160,11 @@ pub fn convert_v1_to_v2(v1: &Value, new_map_id: &str, store: &DataStore) -> Resu
                         ground_blend: 0.38,
                         contact_shadow: 0.55,
                         base_feather: 0.25,
+                        hue: 0.0,
+                        saturation: 1.0,
+                        brightness: 1.0,
+                        contrast: 1.0,
+                        harmonize: 0.45,
                     }
                 }
                 "text" => {
@@ -230,6 +235,11 @@ pub fn convert_v1_to_v2(v1: &Value, new_map_id: &str, store: &DataStore) -> Resu
                             _ => Vec::new(),
                         },
                         opacity: 1.0,
+                        road_texture: if style == "road" { Some("dirt_track".into()) } else { None },
+                        road_blend: 0.68,
+                        river_style: if style == "river" { Some("carved".into()) } else { None },
+                        river_bank_width: 0.55,
+                        delta_flare: true,
                     }
                 }
                 _ => return Err("Tipo de elemento v1 desconhecido.".into()),

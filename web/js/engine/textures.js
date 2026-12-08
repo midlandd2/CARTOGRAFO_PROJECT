@@ -155,6 +155,19 @@ export function getAtlasStyle(styleId) {
   return ATLAS_STYLES.find((s) => s.id === styleId) || ATLAS_STYLES[0];
 }
 
+const STYLE_GRADING_PRESETS = {
+  fantasy_classic: { satMul: 0.96, briMul: 1.0, conMul: 1.02, washRgb: [198, 174, 128], washStrength: 0.14 },
+  vintage_parchment: { satMul: 0.68, briMul: 0.97, conMul: 1.05, washRgb: [188, 152, 98], washStrength: 0.34 },
+  vibrant_watercolor: { satMul: 1.14, briMul: 1.04, conMul: 1.04, washRgb: [228, 224, 198], washStrength: 0.08 },
+  dark_fantasy: { satMul: 0.72, briMul: 0.84, conMul: 1.14, washRgb: [58, 62, 82], washStrength: 0.36 },
+  tropical_archipelago: { satMul: 1.12, briMul: 1.03, conMul: 1.02, washRgb: [215, 206, 165], washStrength: 0.10 },
+  clean_cartography: { satMul: 0.88, briMul: 1.03, conMul: 1.0, washRgb: [232, 226, 208], washStrength: 0.12 },
+};
+
+export function getAtlasStyleGrading(styleId) {
+  return STYLE_GRADING_PRESETS[styleId] || STYLE_GRADING_PRESETS.fantasy_classic;
+}
+
 export const ATLAS_TEXTURES = [
   // Pergaminhos e bases de terra (4)
   { id: 'parchment', name: 'Pergaminho Clássico', category: 'parchment', kind: 'parchment', base: '#dfd0a5', alt: '#ccb680', accent: '#efe3be', scale: 4, seed: 101 },
@@ -190,6 +203,12 @@ export const ATLAS_TEXTURES = [
   { id: 'stonefloor', name: 'Pedra Tática', category: 'tactical', kind: 'stone_tiles', base: '#6b6f76', alt: '#4e5259', accent: '#83878f', scale: 4, seed: 501 },
   { id: 'woodfloor', name: 'Madeira Tática', category: 'tactical', kind: 'wood_planks', base: '#835935', alt: '#5e3d21', accent: '#9b6d45', scale: 6, seed: 509 },
   { id: 'dirtfloor', name: 'Terra Batida', category: 'tactical', kind: 'foliage', base: '#7b6246', alt: '#5c4630', accent: '#947858', scale: 6, seed: 521 },
+
+  // Estradas & Trilhas sem emendas (4)
+  { id: 'road_dirt', name: 'Terra Batida de Estrada', category: 'road', kind: 'road_dirt', base: '#9e825a', alt: '#79603e', accent: '#baa074', scale: 6, seed: 601 },
+  { id: 'road_cobble', name: 'Paralelepípedo Imperial', category: 'road', kind: 'road_cobble', base: '#9c9485', alt: '#6d6558', accent: '#c4bcab', scale: 6, seed: 613 },
+  { id: 'road_flagstone', name: 'Calçamento Antigo', category: 'road', kind: 'road_flagstone', base: '#8f887d', alt: '#5e584f', accent: '#b5aea0', scale: 5, seed: 631 },
+  { id: 'road_sand', name: 'Trilha Arenosa', category: 'road', kind: 'road_sand', base: '#d7be8a', alt: '#b89c68', accent: '#ead5a8', scale: 6, seed: 647 },
 ];
 
 const LEGACY_MAP = {
@@ -351,6 +370,60 @@ export function computeTexturePixel(def, u, v) {
     if (isSeam) return [46, 30, 16, 255];
     let rgb = mixRgb(alt, base, 0.35 + grain * 0.65);
     rgb = mixRgb(rgb, acc, Math.max(0, grain - 0.6) * 0.7);
+    return [rgb[0], rgb[1], rgb[2], 255];
+  }
+
+  if (k === 'road_dirt') {
+    const mottle = warpedFbmPeriodic(u, v, 6, 6, s, 0.14);
+    const grit = fbmPeriodic(u, v, 32, 32, 3, s + 41);
+    const pebble = ridgedPeriodic(u, v, 20, 20, 2, s + 83);
+    let rgb = mixRgb(alt, base, 0.3 + mottle * 0.7);
+    rgb = mixRgb(rgb, acc, Math.max(0, pebble * 0.45 + grit * 0.55 - 0.55) * 1.15);
+    return [rgb[0], rgb[1], rgb[2], 255];
+  }
+
+  if (k === 'road_cobble') {
+    const rows = 8;
+    const cols = 6;
+    const gy = v * rows;
+    const row = Math.floor(gy);
+    const stagger = (row & 1) ? 0.5 : 0;
+    const gx = (u * cols + stagger) % cols;
+    const fx = gx - Math.floor(gx) - 0.5;
+    const fy = gy - Math.floor(gy) - 0.5;
+    const warp = (fbmPeriodic(u, v, 14, 14, 2, s + 17) - 0.5) * 0.14;
+    const rad = Math.hypot(fx * 1.05, fy * 1.2) + warp;
+    const shade = fbmPeriodic(u, v, 10, 10, 2, s + 53);
+    if (rad > 0.44) {
+      return [...mixRgb(alt, [38, 32, 26], 0.55), 255];
+    }
+    const dome = Math.max(0, 1 - rad / 0.44);
+    let rgb = mixRgb(alt, base, 0.42 + shade * 0.52);
+    rgb = mixRgb(rgb, acc, Math.pow(dome, 1.4) * 0.55);
+    return [rgb[0], rgb[1], rgb[2], 255];
+  }
+
+  if (k === 'road_flagstone') {
+    const rows = 5;
+    const cols = 4;
+    const gy = v * rows;
+    const row = Math.floor(gy);
+    const gx = (u * cols + (row & 1) * 0.42) % cols;
+    const fx = Math.min(gx - Math.floor(gx), 1 - (gx - Math.floor(gx)));
+    const fy = Math.min(gy - Math.floor(gy), 1 - (gy - Math.floor(gy)));
+    const edge = Math.min(fx, fy) + (fbmPeriodic(u, v, 12, 12, 2, s) - 0.5) * 0.08;
+    const tone = fbmPeriodic(u, v, 8, 8, 3, s + 29);
+    if (edge < 0.075) return [...mixRgb(alt, [46, 54, 40], 0.5), 255];
+    let rgb = mixRgb(alt, base, 0.35 + tone * 0.65);
+    if (edge < 0.13) rgb = mixRgb(rgb, acc, 0.35);
+    return [rgb[0], rgb[1], rgb[2], 255];
+  }
+
+  if (k === 'road_sand') {
+    const sweep = fbmPeriodic(u, v, 8, 8, 3, s);
+    const grain = fbmPeriodic(u, v, 34, 34, 2, s + 79);
+    let rgb = mixRgb(alt, base, 0.35 + sweep * 0.65);
+    rgb = mixRgb(rgb, acc, Math.max(0, grain - 0.48) * 0.9);
     return [rgb[0], rgb[1], rgb[2], 255];
   }
 

@@ -12,6 +12,8 @@ import { sampleStampsAlongPath } from './tools/stamp-path.js';
 import { canPlaceOnTerrain } from './tools/water-guard.js';
 import { applyAutoGroundFootprint } from './tools/auto-ground.js';
 import { buildCostGridFromDocument, findSettlementHubs, planRoadNetwork } from './tools/road-planner.js';
+import { bakeRiverToTerrainChunks } from './engine/river-renderer.js';
+import { bakeRoadToTerrainChunks } from './engine/road-renderer.js';
 import { makeWallSegment, makeRoomFloorAndWalls, splitWallWithOpening } from './tools/wall-tool.js';
 import { openOmnivttModal } from './ui/omnivtt-modal.js';
 import { openProjectsModal } from './ui/projects-modal.js';
@@ -159,6 +161,11 @@ function getBrushCursorForState(st) {
       size: st.symbolSize,
       rotation: st.symbolRotation,
       flipX: st.symbolFlipX,
+      hue: st.symbolHue ?? 0,
+      saturation: st.symbolSat ?? 1,
+      brightness: st.symbolBri ?? 1,
+      contrast: st.symbolCon ?? 1,
+      harmonize: st.symbolHarmonize ?? 0.45,
       tint: st.symbolTint,
       tintStrength: st.symbolTintStrength,
       groundBlend: st.symbolGroundBlend,
@@ -366,7 +373,13 @@ async function performUndo() {
     return;
   }
   redoTimeline.push(kind);
-  if (kind === 'terrain') {
+  if (kind === 'op+terrain') {
+    chunks.undoTerrain();
+    await commands.undo();
+    renderSidebar();
+    requestDraw();
+    await flushDirtyTerrain();
+  } else if (kind === 'terrain') {
     chunks.undoTerrain();
     requestDraw();
     await flushDirtyTerrain();
@@ -383,7 +396,13 @@ async function performRedo() {
     return;
   }
   undoTimeline.push(kind);
-  if (kind === 'terrain') {
+  if (kind === 'op+terrain') {
+    chunks.redoTerrain();
+    await commands.redo();
+    renderSidebar();
+    requestDraw();
+    await flushDirtyTerrain();
+  } else if (kind === 'terrain') {
     chunks.redoTerrain();
     requestDraw();
     await flushDirtyTerrain();
@@ -443,6 +462,30 @@ function renderSidebar() {
       }
       await commands.applyLocal('obj.batchAdd', { objects: added });
       showToast(`${roads.length} estrada(s) e ${bridges.length} ponte(s) geradas!`);
+    },
+    bakePathToTerrain: async (obj) => {
+      const st = store.get();
+      if (!st.doc || !obj || obj.type !== 'path') return;
+      const tl = st.doc.layers.find((l) => l.kind === 'terrain');
+      if (!tl) {
+        showToast('Nenhuma camada de terreno encontrada.', 'err');
+        return;
+      }
+      const isRiver = obj.preset === 'river';
+      const baked = isRiver
+        ? bakeRiverToTerrainChunks(chunks, tl.id, obj)
+        : bakeRoadToTerrainChunks(chunks, tl.id, obj, st.doc);
+      if (!baked) {
+        showToast('Caminho fora dos limites do terreno.', 'err');
+        return;
+      }
+      await commands.applyLocal('obj.delete', { id: obj.id });
+      if (undoTimeline.at(-1) === 'op') undoTimeline[undoTimeline.length - 1] = 'op+terrain';
+      await flushDirtyTerrain();
+      store.set({ selectedIds: new Set() });
+      renderSidebar();
+      requestDraw();
+      showToast(isRiver ? 'Rio fundido à máscara do terreno!' : 'Estrada fundida ao terreno!');
     },
   });
 }
@@ -635,7 +678,14 @@ async function finishPendingPathOrRegion() {
         strokeColor: st.pathColor,
         outlineColor: st.pathOutlineColor || null,
         outlineWidth: st.pathOutlineWidth || 0,
-        dash: preset.dash || [],
+        dash: (st.pathPreset === 'road' || st.pathPreset === 'trail') && (st.roadTexture || 'dirt_track') !== 'classic_dash'
+          ? []
+          : (preset.dash || []),
+        roadTexture: (st.pathPreset === 'road' || st.pathPreset === 'trail') ? (st.roadTexture || preset.roadTexture || 'dirt_track') : null,
+        roadBlend: st.roadBlend ?? 0.7,
+        riverStyle: st.pathPreset === 'river' ? (st.riverStyle || 'carved') : null,
+        riverBankWidth: st.riverBankWidth ?? 0.55,
+        deltaFlare: st.riverDeltaFlare !== false,
         opacity: 1,
       },
     });
@@ -912,6 +962,11 @@ function bindCanvasEvents() {
           o.groundBlend = st.symbolGroundBlend;
           o.contactShadow = st.symbolContactShadow;
           o.baseFeather = st.symbolBaseFeather;
+          o.hue = st.symbolHue ?? 0;
+          o.saturation = st.symbolSat ?? 1;
+          o.brightness = st.symbolBri ?? 1;
+          o.contrast = st.symbolCon ?? 1;
+          o.harmonize = st.symbolHarmonize ?? 0.45;
           st.doc.objects.push(o);
           existingPts.push({ x: o.x, y: o.y });
         }
@@ -919,14 +974,20 @@ function bindCanvasEvents() {
         renderer.setDocument(st.doc);
         requestDraw();
       } else {
+        if (!accept(snapped.x, snapped.y)) {
+          showToast('Posição bloqueada por "Só em Terra" ou "Proteger Rios".', 'err');
+          return;
+        }
         const sp = images.getSpriteSync(st.activePackId, st.activeAssetId);
         const w = st.symbolSize;
         const h = sp?.rect ? Math.round((w * sp.rect[3]) / Math.max(1, sp.rect[2])) : w;
+        let appliedGround = false;
         if (st.autoGround && tl && def?.groundKind && def.groundKind !== 'none') {
           chunks.beginUndoCapture(tl.id, [def.groundKind === 'water' ? 'water' : 'paint']);
           applyAutoGroundFootprint(chunks, tl.id, snapped.x, snapped.y, w, def.groundKind);
           chunks.commitUndoCapture();
           await flushDirtyTerrain();
+          appliedGround = true;
         }
         await commands.applyLocal('obj.add', {
           object: {
@@ -950,10 +1011,16 @@ function bindCanvasEvents() {
             groundBlend: st.symbolGroundBlend,
             contactShadow: st.symbolContactShadow,
             baseFeather: st.symbolBaseFeather,
+            hue: st.symbolHue ?? 0,
+            saturation: st.symbolSat ?? 1,
+            brightness: st.symbolBri ?? 1,
+            contrast: st.symbolCon ?? 1,
+            harmonize: st.symbolHarmonize ?? 0.45,
             blendMode: 'source-over',
             shadow: { on: st.symbolShadow, blur: 6, offsetX: 2, offsetY: 4, color: 'rgba(28,20,12,0.34)' },
           },
         });
+        if (appliedGround && undoTimeline.at(-1) === 'op') undoTimeline[undoTimeline.length - 1] = 'op+terrain';
       }
       return;
     }
@@ -1127,6 +1194,11 @@ function bindCanvasEvents() {
           o.groundBlend = st.symbolGroundBlend;
           o.contactShadow = st.symbolContactShadow;
           o.baseFeather = st.symbolBaseFeather;
+          o.hue = st.symbolHue ?? 0;
+          o.saturation = st.symbolSat ?? 1;
+          o.brightness = st.symbolBri ?? 1;
+          o.contrast = st.symbolCon ?? 1;
+          o.harmonize = st.symbolHarmonize ?? 0.45;
           st.doc.objects.push(o);
           dragState.placed.push(o);
           dragState.existingPts.push({ x: o.x, y: o.y });
@@ -1206,13 +1278,16 @@ function bindCanvasEvents() {
         const idSet = new Set(added.map((x) => x.id));
         st.doc.objects = st.doc.objects.filter((o) => !idSet.has(o.id));
         const tl = st.doc.layers.find((l) => l.kind === 'terrain');
+        let appliedGround = false;
         if (st.autoGround && tl && d.def?.groundKind && d.def.groundKind !== 'none') {
           chunks.beginUndoCapture(tl.id, [d.def.groundKind === 'water' ? 'water' : 'paint']);
           for (const o of added) applyAutoGroundFootprint(chunks, tl.id, o.x, o.y, o.width, d.def.groundKind);
           chunks.commitUndoCapture();
           await flushDirtyTerrain();
+          appliedGround = true;
         }
         await commands.applyLocal('obj.batchAdd', { objects: added });
+        if (appliedGround && undoTimeline.at(-1) === 'op') undoTimeline[undoTimeline.length - 1] = 'op+terrain';
       }
     } else if (d.kind === 'stamp-path' && d.points.length >= 2) {
       const sp = images.getSpriteSync(st.activePackId, st.activeAssetId);
@@ -1237,14 +1312,24 @@ function bindCanvasEvents() {
       }, d.accept);
       if (items.length) {
         const tl = st.doc.layers.find((l) => l.kind === 'terrain');
-        for (const o of items) o.height = Math.round(o.width * aspect);
+        for (const o of items) {
+          o.height = Math.round(o.width * aspect);
+          o.hue = st.symbolHue ?? 0;
+          o.saturation = st.symbolSat ?? 1;
+          o.brightness = st.symbolBri ?? 1;
+          o.contrast = st.symbolCon ?? 1;
+          o.harmonize = st.symbolHarmonize ?? 0.45;
+        }
+        let appliedGround = false;
         if (st.autoGround && tl && d.def?.groundKind && d.def.groundKind !== 'none') {
           chunks.beginUndoCapture(tl.id, [d.def.groundKind === 'water' ? 'water' : 'paint']);
           for (const o of items) applyAutoGroundFootprint(chunks, tl.id, o.x, o.y, o.width, d.def.groundKind);
           chunks.commitUndoCapture();
           await flushDirtyTerrain();
+          appliedGround = true;
         }
         await commands.applyLocal('obj.batchAdd', { objects: items });
+        if (appliedGround && undoTimeline.at(-1) === 'op') undoTimeline[undoTimeline.length - 1] = 'op+terrain';
       }
     } else if (d.kind === 'text-spline' && d.points.length >= 2) {
       const raw = d.points;
@@ -1361,7 +1446,14 @@ function bindCanvasEvents() {
           strokeColor: st.pathColor,
           outlineColor: st.pathOutlineColor || null,
           outlineWidth: st.pathOutlineWidth || 0,
-          dash: preset.dash || [],
+          dash: (st.pathPreset === 'road' || st.pathPreset === 'trail') && (st.roadTexture || 'dirt_track') !== 'classic_dash'
+            ? []
+            : (preset.dash || []),
+          roadTexture: (st.pathPreset === 'road' || st.pathPreset === 'trail') ? (st.roadTexture || preset.roadTexture || 'dirt_track') : null,
+          roadBlend: st.roadBlend ?? 0.7,
+          riverStyle: st.pathPreset === 'river' ? (st.riverStyle || 'carved') : null,
+          riverBankWidth: st.riverBankWidth ?? 0.55,
+          deltaFlare: st.riverDeltaFlare !== false,
           opacity: 1,
         },
       });

@@ -4,6 +4,7 @@ import { getAtlasStyle, getTextureCanvas, resolveTextureId } from './textures.js
 import { distanceToSegment, clamp } from './geometry.js';
 import { buildCostGridFromWorld, findSettlementHubs, planRoadNetwork } from '../tools/road-planner.js';
 import { makeRiverLabelSpline } from './spline-text.js';
+import { paintAutoGroundOnCanvas } from '../tools/auto-ground.js';
 
 export const WORLD_ARCHETYPES = [
   { id: 'continent', name: 'Continente Clássico', desc: 'Grande massa continental central com baías e ilhas costeiras.' },
@@ -230,7 +231,11 @@ function generateRiversFromField(grid, gw, gh, width, height, seed, maxRivers = 
       }
 
       const curE = grid[cy * gw + cx].elevation;
-      if (curE <= -0.01) {
+      if (curE <= -0.032) {
+        pts.push({
+          x: Math.round(((cx + 0.5) / gw) * width * 10) / 10,
+          y: Math.round(((cy + 0.5) / gh) * height * 10) / 10,
+        });
         hitSea = true;
         break;
       }
@@ -265,14 +270,17 @@ function generateRiversFromField(grid, gw, gh, width, height, seed, maxRivers = 
         points: pts,
         smooth: true,
         preset: 'river',
-        width: 7.5,
-        taperStart: 0.25,
-        taperEnd: 1.45,
+        width: 9.2,
+        taperStart: 0.22,
+        taperEnd: 1.55,
         strokeColor: '#568b99',
         outlineColor: '#375862',
         outlineWidth: 1.5,
         dash: [],
         opacity: 0.96,
+        riverStyle: 'carved',
+        riverBankWidth: 0.55,
+        deltaFlare: true,
       });
     }
   }
@@ -457,6 +465,27 @@ function generateSymbolsAndLabels(grid, gw, gh, width, height, params, layerId, 
       }
     }
     if (lc > 10) {
+      const cenX = lx / lc;
+      const cenY = ly / lc;
+      let bestPos = { x: Math.round((cenX / gw) * width), y: Math.round((cenY / gh) * height) };
+      let bestScore = -Infinity;
+      for (let y = Math.floor(gh * 0.2); y < Math.ceil(gh * 0.8); y += 4) {
+        for (let x = Math.floor(gw * 0.2); x < Math.ceil(gw * 0.8); x += 4) {
+          const c = grid[y * gw + x];
+          if (!c.isLand || c.elevation > 0.18) continue;
+          const dCent = Math.hypot(x - cenX, y - cenY) / Math.max(1, gw * 0.35);
+          const mtnPenalty = c.elevation > 0.13 ? (c.elevation - 0.13) * 14 : 0;
+          const shorePenalty = c.elevation < 0.03 ? 0.55 : 0;
+          const score = 1.2 - dCent - mtnPenalty - shorePenalty;
+          if (score > bestScore) {
+            bestScore = score;
+            bestPos = {
+              x: Math.round(((x + 0.5) / gw) * width),
+              y: Math.round(((y + 0.5) / gh) * height),
+            };
+          }
+        }
+      }
       objects.push({
         id: `lbl_realm_${seed}`,
         type: 'text',
@@ -464,8 +493,8 @@ function generateSymbolsAndLabels(grid, gw, gh, width, height, params, layerId, 
         hidden: false,
         locked: false,
         text: mainName.toUpperCase(),
-        x: Math.round(((lx / lc) / gw) * width),
-        y: Math.round(((ly / lc) / gh) * height),
+        x: bestPos.x,
+        y: bestPos.y,
         fontFamily: "'Cinzel', Georgia, serif",
         fontWeight: '700',
         italic: false,
@@ -680,10 +709,20 @@ export function generateWorldData(width, height, params = {}, layerId = 'main', 
 
       if (p.autoBiomes && cell.elevation > -0.025) {
         const src = texPixels[cell.biome] || texPixels.grass_lush;
+        const bioNoise = (fbm2D(x * 0.045, y * 0.045, 3, seed + 613) - 0.5) * 0.11;
+        const altBiome = classifyBiome(cell.elevation + bioNoise * 0.5, clamp01(cell.moisture + bioNoise), cell.temperature);
+        const srcAlt = texPixels[altBiome];
         if (src) {
-          pImg.data[idx] = src[ti];
-          pImg.data[idx + 1] = src[ti + 1];
-          pImg.data[idx + 2] = src[ti + 2];
+          if (srcAlt && altBiome !== cell.biome) {
+            const blend = 0.35;
+            pImg.data[idx] = Math.round(src[ti] * (1 - blend) + srcAlt[ti] * blend);
+            pImg.data[idx + 1] = Math.round(src[ti + 1] * (1 - blend) + srcAlt[ti + 1] * blend);
+            pImg.data[idx + 2] = Math.round(src[ti + 2] * (1 - blend) + srcAlt[ti + 2] * blend);
+          } else {
+            pImg.data[idx] = src[ti];
+            pImg.data[idx + 1] = src[ti + 1];
+            pImg.data[idx + 2] = src[ti + 2];
+          }
           pImg.data[idx + 3] = cell.biome === 'beach_sand' ? 210 : 225;
         }
       }
@@ -707,7 +746,23 @@ export function generateWorldData(width, height, params = {}, layerId = 'main', 
   }
 
   psCtx.putImageData(pImg, 0, 0);
-  paintCanvas.getContext('2d').drawImage(paintSmall, 0, 0, width, height);
+  const pOutCtx = paintCanvas.getContext('2d');
+  pOutCtx.drawImage(paintSmall, 0, 0, width, height);
+
+  if (p.autoSymbols) {
+    for (const o of symAndLabels) {
+      if (o.type !== 'symbol') continue;
+      const aid = String(o.assetId || '');
+      const gk = /snowmountain|glacier/.test(aid) ? 'snowmountain'
+        : /mountain|ridge|hill/.test(aid) ? 'mountain'
+        : /forest|oak|pine|tree/.test(aid) ? 'forest'
+        : /mangrove/.test(aid) ? 'swamp'
+        : /dune|oasis/.test(aid) ? 'desert'
+        : /ship|kraken/.test(aid) ? 'water'
+        : 'settlement';
+      paintAutoGroundOnCanvas(pOutCtx, o.x, o.y, o.width || 80, gk);
+    }
+  }
 
   wsCtx.putImageData(wImg, 0, 0);
   waterCanvas.getContext('2d').drawImage(waterSmall, 0, 0, width, height);

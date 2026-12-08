@@ -6,14 +6,15 @@ import {
 } from '../engine/textures.js';
 import { computeTravelMetrics } from '../tools/ruler.js';
 import { makeDefaultTextSpline, makeRiverLabelSpline } from '../engine/spline-text.js';
+import { ROAD_TEXTURES } from '../engine/road-renderer.js';
 import { clamp } from '../engine/geometry.js';
 import { escHtml, escAttr } from './escape.js';
 import { showToast } from './toast.js';
 
 export const PATH_PRESETS = [
-  { id: 'river', name: 'Rio (Afinando)', width: 8, taperStart: 0.25, taperEnd: 1.45, color: '#568b99', outlineColor: '#375862', outlineWidth: 1.5, dash: [] },
-  { id: 'road', name: 'Estrada Real', width: 5, taperStart: 1, taperEnd: 1, color: '#8f6b48', outlineColor: '#e6d7b2', outlineWidth: 1.2, dash: [10, 6] },
-  { id: 'trail', name: 'Trilha / Caminho', width: 3, taperStart: 1, taperEnd: 1, color: '#6e563b', outlineColor: '', outlineWidth: 0, dash: [5, 5] },
+  { id: 'river', name: 'Rio (Esculpido)', width: 9, taperStart: 0.25, taperEnd: 1.45, color: '#568b99', outlineColor: '#375862', outlineWidth: 1.5, dash: [] },
+  { id: 'road', name: 'Estrada Real', width: 7, taperStart: 1, taperEnd: 1, color: '#8f6b48', outlineColor: '#e6d7b2', outlineWidth: 1.2, dash: [], roadTexture: 'dirt_track' },
+  { id: 'trail', name: 'Trilha / Caminho', width: 5, taperStart: 1, taperEnd: 1, color: '#6e563b', outlineColor: '', outlineWidth: 0, dash: [], roadTexture: 'sandy_path' },
   { id: 'border', name: 'Fronteira de Reino', width: 4.5, taperStart: 1, taperEnd: 1, color: '#9e3b2e', outlineColor: 'rgba(240,226,192,0.75)', outlineWidth: 1.5, dash: [14, 6, 4, 6] },
   { id: 'sea-route', name: 'Rota Marítima', width: 2.8, taperStart: 1, taperEnd: 1, color: '#334d59', outlineColor: '', outlineWidth: 0, dash: [8, 8] },
   { id: 'cliff', name: 'Penhasco / Escarpa', width: 3.5, taperStart: 1, taperEnd: 1, color: '#3b2e21', outlineColor: '', outlineWidth: 0, dash: [] },
@@ -149,8 +150,20 @@ function renderSelectInspector(body, st, ctx) {
           <div class="field"><label><span>Integração Solo</span><span>${Math.round((obj.groundBlend ?? 0.38) * 100)}%</span></label>
             <input type="range" id="in-gblend" min="0" max="1" step="0.05" value="${obj.groundBlend ?? 0.38}">
           </div>
-          <div class="field"><label><span>Sombra Contato</span><span>${Math.round((obj.contactShadow ?? 0.55) * 100)}%</span></label>
+          <div class="field"><label><span>Sombra Direcional</span><span>${Math.round((obj.contactShadow ?? 0.55) * 100)}%</span></label>
             <input type="range" id="in-cshad" min="0" max="1" step="0.05" value="${obj.contactShadow ?? 0.55}">
+          </div>
+          <div class="field"><label><span>Harmonização</span><span>${Math.round((obj.harmonize ?? 0.45) * 100)}%</span></label>
+            <input type="range" id="in-harm" min="0" max="1" step="0.05" value="${obj.harmonize ?? 0.45}">
+          </div>
+          <div class="field"><label><span>Matiz (Hue)</span><span>${Math.round(obj.hue || 0)}°</span></label>
+            <input type="range" id="in-hue" min="-180" max="180" step="5" value="${Math.round(obj.hue || 0)}">
+          </div>
+          <div class="field"><label><span>Saturação</span><span>${Math.round((obj.saturation ?? 1) * 100)}%</span></label>
+            <input type="range" id="in-sat" min="0.2" max="1.8" step="0.05" value="${obj.saturation ?? 1}">
+          </div>
+          <div class="field"><label><span>Brilho</span><span>${Math.round((obj.brightness ?? 1) * 100)}%</span></label>
+            <input type="range" id="in-bri" min="0.5" max="1.6" step="0.05" value="${obj.brightness ?? 1}">
           </div>
         </div>
         <div class="row wrap">
@@ -202,6 +215,8 @@ function renderSelectInspector(body, st, ctx) {
       </div>
     `;
   } else if (obj.type === 'path') {
+    const isRiver = obj.preset === 'river';
+    const isRoad = obj.preset === 'road' || obj.preset === 'trail';
     specificHtml = `
       <div class="section-card">
         <div class="section-title"><span>Caminho (${escHtml(obj.preset || 'rio')})</span></div>
@@ -214,11 +229,39 @@ function renderSelectInspector(body, st, ctx) {
             <input type="range" id="in-op" min="0.1" max="1" step="0.05" value="${obj.opacity ?? 1}">
           </div>
         </div>
+        ${isRiver ? `
+          <div class="field"><label><span>Modo do Rio</span></label>
+            <select id="in-rivstyle">
+              <option value="carved" ${(obj.riverStyle || 'carved') === 'carved' ? 'selected' : ''}>Esculpido no Terreno (Natural)</option>
+              <option value="flat" ${obj.riverStyle === 'flat' ? 'selected' : ''}>Traço Plano sobre o Mapa</option>
+            </select>
+          </div>
+          <div class="grid-2col">
+            <div class="field"><label><span>Margem / Barranco</span><span>${Math.round((obj.riverBankWidth ?? 0.55) * 100)}%</span></label>
+              <input type="range" id="in-rbank" min="0" max="1.4" step="0.05" value="${obj.riverBankWidth ?? 0.55}">
+            </div>
+            <label class="row" style="align-self:end;padding-bottom:6px"><input type="checkbox" id="in-rdelta" ${obj.deltaFlare !== false ? 'checked' : ''}><span>Alargar Foz (Delta)</span></label>
+          </div>
+        ` : isRoad ? `
+          <div class="field"><label><span>Textura da Estrada</span></label>
+            <select id="in-rtex">
+              ${ROAD_TEXTURES.map((rt) => `<option value="${escAttr(rt.id)}" ${(obj.roadTexture || (obj.preset === 'trail' ? 'sandy_path' : 'dirt_track')) === rt.id ? 'selected' : ''}>${escHtml(rt.name)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="field"><label><span>Fusão no Terreno</span><span>${Math.round((obj.roadBlend ?? 0.68) * 100)}%</span></label>
+            <input type="range" id="in-rblend" min="0" max="1" step="0.05" value="${obj.roadBlend ?? 0.68}">
+          </div>
+        ` : ''}
         <div class="row wrap">
           <label class="row"><span style="font-size:11px">Cor</span><input type="color" id="in-sc" value="${escAttr(obj.strokeColor || '#568b99')}"></label>
           <label class="row"><input type="checkbox" id="in-sm" ${obj.smooth !== false ? 'checked' : ''}><span>Suavizar curva</span></label>
           <button type="button" class="btn sm" id="in-rev">⇄ Inverter</button>
         </div>
+        ${(isRiver || isRoad) ? `
+          <button type="button" class="btn sm portal" id="in-bake-path" style="margin-top:6px">
+            ${isRiver ? '🌊 Fundir Rio no Terreno (Máscara)' : '🛤 Fundir Estrada no Terreno'}
+          </button>
+        ` : ''}
       </div>
     `;
   } else if (obj.type === 'polygon') {
@@ -302,10 +345,42 @@ function renderSelectInspector(body, st, ctx) {
     body.querySelector('#in-op').onchange = (e) => patchObj({ opacity: Number(e.target.value) });
     body.querySelector('#in-tint').onchange = (e) => patchObj({ tint: e.target.value, tintStrength: Math.max(0.35, obj.tintStrength || 0.35) });
     body.querySelector('#in-tstr').onchange = (e) => patchObj({ tintStrength: Number(e.target.value), tint: obj.tint || '#4f7a4a' });
-    body.querySelector('#in-gblend').oninput = (e) => { obj.groundBlend = Number(e.target.value); requestDraw(); };
+    body.querySelector('#in-gblend').oninput = (e) => {
+      obj.groundBlend = Number(e.target.value);
+      e.target.previousElementSibling.querySelector('span:last-child').textContent = `${Math.round(obj.groundBlend * 100)}%`;
+      requestDraw();
+    };
     body.querySelector('#in-gblend').onchange = (e) => patchObj({ groundBlend: Number(e.target.value) });
-    body.querySelector('#in-cshad').oninput = (e) => { obj.contactShadow = Number(e.target.value); requestDraw(); };
+    body.querySelector('#in-cshad').oninput = (e) => {
+      obj.contactShadow = Number(e.target.value);
+      e.target.previousElementSibling.querySelector('span:last-child').textContent = `${Math.round(obj.contactShadow * 100)}%`;
+      requestDraw();
+    };
     body.querySelector('#in-cshad').onchange = (e) => patchObj({ contactShadow: Number(e.target.value) });
+    body.querySelector('#in-harm').oninput = (e) => {
+      obj.harmonize = Number(e.target.value);
+      e.target.previousElementSibling.querySelector('span:last-child').textContent = `${Math.round(obj.harmonize * 100)}%`;
+      requestDraw();
+    };
+    body.querySelector('#in-harm').onchange = (e) => patchObj({ harmonize: Number(e.target.value) });
+    body.querySelector('#in-hue').oninput = (e) => {
+      obj.hue = Number(e.target.value);
+      e.target.previousElementSibling.querySelector('span:last-child').textContent = `${Math.round(obj.hue)}°`;
+      requestDraw();
+    };
+    body.querySelector('#in-hue').onchange = (e) => patchObj({ hue: Number(e.target.value) });
+    body.querySelector('#in-sat').oninput = (e) => {
+      obj.saturation = Number(e.target.value);
+      e.target.previousElementSibling.querySelector('span:last-child').textContent = `${Math.round(obj.saturation * 100)}%`;
+      requestDraw();
+    };
+    body.querySelector('#in-sat').onchange = (e) => patchObj({ saturation: Number(e.target.value) });
+    body.querySelector('#in-bri').oninput = (e) => {
+      obj.brightness = Number(e.target.value);
+      e.target.previousElementSibling.querySelector('span:last-child').textContent = `${Math.round(obj.brightness * 100)}%`;
+      requestDraw();
+    };
+    body.querySelector('#in-bri').onchange = (e) => patchObj({ brightness: Number(e.target.value) });
     body.querySelector('#in-fx').onclick = () => patchObj({ flipX: !obj.flipX }).then(renderSidebar);
     body.querySelector('#in-sh').onclick = () => patchObj({ shadow: { ...(obj.shadow || { blur: 6, offsetX: 2, offsetY: 4, color: 'rgba(28,20,12,0.34)' }), on: !obj.shadow?.on } }).then(renderSidebar);
   } else if (obj.type === 'text') {
@@ -348,11 +423,37 @@ function renderSelectInspector(body, st, ctx) {
       patchObj({ pathPoints: pts, x: cx, y: cy, curveRadius: 0, rotation: 0 }).then(renderSidebar);
     });
   } else if (obj.type === 'path') {
+    body.querySelector('#in-pw').oninput = (e) => {
+      obj.width = Number(e.target.value);
+      e.target.previousElementSibling.querySelector('span:last-child').textContent = `${obj.width}px`;
+      requestDraw();
+    };
     body.querySelector('#in-pw').onchange = (e) => patchObj({ width: Number(e.target.value) });
+    body.querySelector('#in-op').oninput = (e) => {
+      obj.opacity = Number(e.target.value);
+      e.target.previousElementSibling.querySelector('span:last-child').textContent = `${Math.round(obj.opacity * 100)}%`;
+      requestDraw();
+    };
     body.querySelector('#in-op').onchange = (e) => patchObj({ opacity: Number(e.target.value) });
     body.querySelector('#in-sc').onchange = (e) => patchObj({ strokeColor: e.target.value });
     body.querySelector('#in-sm').onchange = (e) => patchObj({ smooth: e.target.checked });
     body.querySelector('#in-rev').onclick = () => patchObj({ points: [...(obj.points || [])].reverse() });
+    body.querySelector('#in-rivstyle')?.addEventListener('change', (e) => patchObj({ riverStyle: e.target.value }));
+    body.querySelector('#in-rbank')?.addEventListener('input', (e) => {
+      obj.riverBankWidth = Number(e.target.value);
+      e.target.previousElementSibling.querySelector('span:last-child').textContent = `${Math.round(obj.riverBankWidth * 100)}%`;
+      requestDraw();
+    });
+    body.querySelector('#in-rbank')?.addEventListener('change', (e) => patchObj({ riverBankWidth: Number(e.target.value) }));
+    body.querySelector('#in-rdelta')?.addEventListener('change', (e) => patchObj({ deltaFlare: e.target.checked }));
+    body.querySelector('#in-rtex')?.addEventListener('change', (e) => patchObj({ roadTexture: e.target.value, dash: e.target.value === 'classic_dash' ? [8, 5] : [] }));
+    body.querySelector('#in-rblend')?.addEventListener('input', (e) => {
+      obj.roadBlend = Number(e.target.value);
+      e.target.previousElementSibling.querySelector('span:last-child').textContent = `${Math.round(obj.roadBlend * 100)}%`;
+      requestDraw();
+    });
+    body.querySelector('#in-rblend')?.addEventListener('change', (e) => patchObj({ roadBlend: Number(e.target.value) }));
+    body.querySelector('#in-bake-path')?.addEventListener('click', () => ctx.bakePathToTerrain?.(obj));
   } else if (obj.type === 'polygon') {
     body.querySelector('#in-pname').onchange = (e) => patchObj({ name: e.target.value.trim() || null });
     body.querySelector('#in-fo').onchange = (e) => patchObj({ fillOpacity: Number(e.target.value) });
@@ -1089,6 +1190,15 @@ export function renderSidebarTab(body, sidebarTab, ctx) {
           <div class="field"><label><span>Força Tinta</span><span>${Math.round(st.symbolTintStrength * 100)}%</span></label>
             <input type="range" id="sym-tstr" min="0" max="0.8" step="0.05" value="${st.symbolTintStrength}">
           </div>
+          <div class="field"><label><span>Harmonização</span><span>${Math.round((st.symbolHarmonize ?? 0.45) * 100)}%</span></label>
+            <input type="range" id="sym-harm" min="0" max="1" step="0.05" value="${st.symbolHarmonize ?? 0.45}">
+          </div>
+          <div class="field"><label><span>Saturação</span><span>${Math.round((st.symbolSat ?? 1) * 100)}%</span></label>
+            <input type="range" id="sym-sat" min="0.2" max="1.8" step="0.05" value="${st.symbolSat ?? 1}">
+          </div>
+          <div class="field"><label><span>Brilho</span><span>${Math.round((st.symbolBri ?? 1) * 100)}%</span></label>
+            <input type="range" id="sym-bri" min="0.5" max="1.6" step="0.05" value="${st.symbolBri ?? 1}">
+          </div>
         </div>
         <div class="row wrap">
           <label class="row"><span style="font-size:11px">Tinta</span><input type="color" id="sym-tint" value="${escAttr(st.symbolTint)}"></label>
@@ -1154,6 +1264,9 @@ export function renderSidebarTab(body, sidebarTab, ctx) {
     body.querySelector('#sym-rot').oninput = (e) => { store.set({ symbolRotation: Number(e.target.value) }); e.target.previousElementSibling.querySelector('span:last-child').textContent = `${e.target.value}°`; };
     body.querySelector('#sym-gb').oninput = (e) => { store.set({ symbolGroundBlend: Number(e.target.value) }); e.target.previousElementSibling.querySelector('span:last-child').textContent = `${Math.round(e.target.value * 100)}%`; };
     body.querySelector('#sym-tstr').oninput = (e) => { store.set({ symbolTintStrength: Number(e.target.value) }); e.target.previousElementSibling.querySelector('span:last-child').textContent = `${Math.round(e.target.value * 100)}%`; };
+    body.querySelector('#sym-harm').oninput = (e) => { store.set({ symbolHarmonize: Number(e.target.value) }); e.target.previousElementSibling.querySelector('span:last-child').textContent = `${Math.round(e.target.value * 100)}%`; };
+    body.querySelector('#sym-sat').oninput = (e) => { store.set({ symbolSat: Number(e.target.value) }); e.target.previousElementSibling.querySelector('span:last-child').textContent = `${Math.round(e.target.value * 100)}%`; };
+    body.querySelector('#sym-bri').oninput = (e) => { store.set({ symbolBri: Number(e.target.value) }); e.target.previousElementSibling.querySelector('span:last-child').textContent = `${Math.round(e.target.value * 100)}%`; };
     body.querySelector('#sym-tint').onchange = (e) => store.set({ symbolTint: e.target.value, symbolTintStrength: Math.max(0.35, st.symbolTintStrength) });
     body.querySelector('#chk-ag').onchange = (e) => store.set({ autoGround: e.target.checked });
     body.querySelector('#chk-pr').onchange = (e) => store.set({ protectRivers: e.target.checked });
@@ -1252,6 +1365,29 @@ export function renderSidebarTab(body, sidebarTab, ctx) {
             <input type="color" id="pa-c" value="${escAttr(st.pathColor)}">
           </div>
         </div>
+        ${(st.pathPreset === 'road' || st.pathPreset === 'trail') ? `
+          <div class="field"><label><span>Textura da Estrada</span></label>
+            <select id="pa-rtex">
+              ${ROAD_TEXTURES.map((rt) => `<option value="${escAttr(rt.id)}" ${(st.roadTexture || 'dirt_track') === rt.id ? 'selected' : ''}>${escHtml(rt.name)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="field"><label><span>Fusão no Terreno</span><span>${Math.round((st.roadBlend ?? 0.7) * 100)}%</span></label>
+            <input type="range" id="pa-rblend" min="0" max="1" step="0.05" value="${st.roadBlend ?? 0.7}">
+          </div>
+        ` : st.pathPreset === 'river' ? `
+          <div class="field"><label><span>Estilo do Rio</span></label>
+            <select id="pa-rivstyle">
+              <option value="carved" ${(st.riverStyle || 'carved') === 'carved' ? 'selected' : ''}>Esculpido no Terreno (Natural)</option>
+              <option value="flat" ${st.riverStyle === 'flat' ? 'selected' : ''}>Traço Plano</option>
+            </select>
+          </div>
+          <div class="grid-2col">
+            <div class="field"><label><span>Margem</span><span>${Math.round((st.riverBankWidth ?? 0.55) * 100)}%</span></label>
+              <input type="range" id="pa-rbank" min="0" max="1.4" step="0.05" value="${st.riverBankWidth ?? 0.55}">
+            </div>
+            <label class="row" style="align-self:end;padding-bottom:6px"><input type="checkbox" id="pa-rdelta" ${st.riverDeltaFlare !== false ? 'checked' : ''}><span>Foz em Delta</span></label>
+          </div>
+        ` : ''}
         <p style="font-size:11px;color:var(--text-muted);margin:0">
           ${st.pathMode === 'click' ? 'Clique dentro do mapa e dê <strong>duplo-clique</strong> (ou Enter) para finalizar.' : 'Pressione e arraste no mapa para desenhar o caminho suave.'}
         </p>
@@ -1267,12 +1403,32 @@ export function renderSidebarTab(body, sidebarTab, ctx) {
     body.querySelectorAll('[data-pp]').forEach((b) => {
       b.onclick = () => {
         const p = PATH_PRESETS.find((x) => x.id === b.dataset.pp);
-        store.set({ pathPreset: p.id, pathWidth: p.width, pathTaperStart: p.taperStart, pathTaperEnd: p.taperEnd, pathColor: p.color, pathOutlineColor: p.outlineColor, pathOutlineWidth: p.outlineWidth });
+        store.set({
+          pathPreset: p.id,
+          pathWidth: p.width,
+          pathTaperStart: p.taperStart,
+          pathTaperEnd: p.taperEnd,
+          pathColor: p.color,
+          pathOutlineColor: p.outlineColor,
+          pathOutlineWidth: p.outlineWidth,
+          ...(p.roadTexture ? { roadTexture: p.roadTexture } : {}),
+        });
         renderSidebar();
       };
     });
     body.querySelector('#pa-w').oninput = (e) => { store.set({ pathWidth: Number(e.target.value) }); e.target.previousElementSibling.querySelector('span:last-child').textContent = `${e.target.value}px`; };
     body.querySelector('#pa-c').onchange = (e) => store.set({ pathColor: e.target.value });
+    body.querySelector('#pa-rtex')?.addEventListener('change', (e) => store.set({ roadTexture: e.target.value }));
+    body.querySelector('#pa-rblend')?.addEventListener('input', (e) => {
+      store.set({ roadBlend: Number(e.target.value) });
+      e.target.previousElementSibling.querySelector('span:last-child').textContent = `${Math.round(e.target.value * 100)}%`;
+    });
+    body.querySelector('#pa-rivstyle')?.addEventListener('change', (e) => store.set({ riverStyle: e.target.value }));
+    body.querySelector('#pa-rbank')?.addEventListener('input', (e) => {
+      store.set({ riverBankWidth: Number(e.target.value) });
+      e.target.previousElementSibling.querySelector('span:last-child').textContent = `${Math.round(e.target.value * 100)}%`;
+    });
+    body.querySelector('#pa-rdelta')?.addEventListener('change', (e) => store.set({ riverDeltaFlare: e.target.checked }));
     body.querySelector('#road-bridges').onchange = (e) => store.set({ roadAutoBridges: e.target.checked });
     body.querySelector('#gen-roads-btn').onclick = () => ctx.generateAutoRoads?.();
     return;

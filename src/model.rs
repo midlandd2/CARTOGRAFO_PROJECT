@@ -403,6 +403,16 @@ pub enum MapObject {
         contact_shadow: f64,
         #[serde(default = "default_base_feather")]
         base_feather: f64,
+        #[serde(default)]
+        hue: f64,
+        #[serde(default = "default_one")]
+        saturation: f64,
+        #[serde(default = "default_one")]
+        brightness: f64,
+        #[serde(default = "default_one")]
+        contrast: f64,
+        #[serde(default = "default_harmonize")]
+        harmonize: f64,
     },
     #[serde(rename_all = "camelCase")]
     Path {
@@ -432,6 +442,16 @@ pub enum MapObject {
         dash: Vec<f64>,
         #[serde(default = "default_one")]
         opacity: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        road_texture: Option<String>,
+        #[serde(default = "default_road_blend")]
+        road_blend: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        river_style: Option<String>,
+        #[serde(default = "default_river_bank")]
+        river_bank_width: f64,
+        #[serde(default = "default_true")]
+        delta_flare: bool,
     },
     #[serde(rename_all = "camelCase")]
     Polygon {
@@ -526,6 +546,9 @@ fn default_two() -> f64 { 2.0 }
 fn default_ground_blend() -> f64 { 0.38 }
 fn default_contact_shadow() -> f64 { 0.55 }
 fn default_base_feather() -> f64 { 0.25 }
+fn default_harmonize() -> f64 { 0.45 }
+fn default_road_blend() -> f64 { 0.68 }
+fn default_river_bank() -> f64 { 0.55 }
 fn default_line_height() -> f64 { 1.2 }
 fn default_true() -> bool { true }
 fn default_blend() -> String { "source-over".into() }
@@ -620,6 +643,11 @@ impl MapObject {
             ground_blend: 0.38,
             contact_shadow: 0.55,
             base_feather: 0.25,
+            hue: 0.0,
+            saturation: 1.0,
+            brightness: 1.0,
+            contrast: 1.0,
+            harmonize: 0.45,
         }
     }
     pub fn sample_text(id: &str, layer_id: &str, text: &str, x: f64, y: f64) -> Self {
@@ -1067,6 +1095,11 @@ pub fn create_eldara_example(id: String) -> MapDocument {
         outline_width: 1.5,
         dash: Vec::new(),
         opacity: 1.0,
+        road_texture: None,
+        road_blend: 0.68,
+        river_style: Some("carved".into()),
+        river_bank_width: 0.55,
+        delta_flare: true,
     };
     doc.objects.push(river);
 
@@ -1267,5 +1300,57 @@ mod tests {
             *path_points = Some(vec![Point2 { x: 5000.0, y: 500.0 }, Point2 { x: 600.0, y: 500.0 }]);
         }
         assert!(validate_document(&doc).is_err());
+    }
+
+    #[test]
+    fn symbol_hsbc_and_path_realism_fields_backwards_compatible() {
+        let legacy_sym = serde_json::json!({
+            "type": "symbol",
+            "id": "s1",
+            "layerId": "main",
+            "hidden": false,
+            "locked": false,
+            "packId": "core-atlas",
+            "assetId": "mountain",
+            "x": 200.0,
+            "y": 300.0,
+            "width": 96.0,
+            "height": 96.0,
+            "rotation": 0.0
+        });
+        let sym: MapObject = serde_json::from_value(legacy_sym).expect("legacy symbol should deserialize");
+        match sym {
+            MapObject::Symbol { hue, saturation, brightness, contrast, harmonize, .. } => {
+                assert!((hue - 0.0).abs() < 1e-6);
+                assert!((saturation - 1.0).abs() < 1e-6);
+                assert!((brightness - 1.0).abs() < 1e-6);
+                assert!((contrast - 1.0).abs() < 1e-6);
+                assert!((harmonize - 0.45).abs() < 1e-6);
+            }
+            _ => panic!("expected symbol"),
+        }
+
+        let legacy_path = serde_json::json!({
+            "type": "path",
+            "id": "p1",
+            "layerId": "main",
+            "hidden": false,
+            "locked": false,
+            "points": [{ "x": 100.0, "y": 100.0 }, { "x": 300.0, "y": 200.0 }],
+            "preset": "river",
+            "width": 8.0,
+            "strokeColor": "#568b99"
+        });
+        let pth: MapObject = serde_json::from_value(legacy_path).expect("legacy path should deserialize");
+        match pth {
+            MapObject::Path { road_texture, road_blend, river_style, river_bank_width, delta_flare, .. } => {
+                assert!(road_texture.is_none());
+                assert!((road_blend - 0.68).abs() < 1e-6);
+                assert!(river_style.is_none());
+                assert!((river_bank_width - 0.55).abs() < 1e-6);
+                assert!(delta_flare);
+            }
+            _ => panic!("expected path"),
+        }
     }
 }

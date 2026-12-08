@@ -2,11 +2,13 @@ import { SpatialQuadtree } from './spatial-index.js';
 import { TerrainCompositor } from './terrain-renderer.js';
 import { drawGrid, drawFrameAndCompass } from './grid-frame.js';
 import { drawLightingLayer } from './lighting.js';
-import { getTextureCanvas, getHatchPattern } from './textures.js';
+import { getTextureCanvas, getHatchPattern, getAtlasStyleGrading } from './textures.js';
 import { fbm2D } from './noise.js';
-import { distanceToPolyline, pointInPolygon, pointInRotatedBox } from './geometry.js';
+import { clamp, distanceToPolyline, pointInPolygon, pointInRotatedBox } from './geometry.js';
 import { computeTravelMetrics } from '../tools/ruler.js';
 import { layoutTextAlongSpline } from './spline-text.js';
+import { drawFlatRiver } from './river-renderer.js';
+import { drawTexturedRoad } from './road-renderer.js';
 
 const OCEANS = {
   teal: '#7fa1a8',
@@ -123,6 +125,7 @@ export class PackImageCache {
     this.cache = new Map();
     this.packs = new Map();
     this.groundedCache = new Map();
+    this.shadowCache = new Map();
   }
 
   setPacks(packList) {
@@ -169,20 +172,61 @@ export class PackImageCache {
     return null;
   }
 
-  getGroundedSprite(packId, assetId, sp, { tint, tintStrength = 0, groundRgb = null, groundBlend = 0, baseFeather = 0 }) {
+  getCastShadowSprite(packId, assetId, sp) {
+    const key = `${packId}|${assetId}`;
+    if (this.shadowCache.has(key)) return this.shadowCache.get(key);
+    const [rx, ry, rw, rh] = sp.rect;
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, rw);
+    c.height = Math.max(1, rh);
+    const g = c.getContext('2d');
+    g.drawImage(sp.image, rx, ry, rw, rh, 0, 0, rw, rh);
+    g.globalCompositeOperation = 'source-in';
+    g.fillStyle = '#18110b';
+    g.fillRect(0, 0, rw, rh);
+    g.globalCompositeOperation = 'source-over';
+    if (this.shadowCache.size > 200) this.shadowCache.clear();
+    this.shadowCache.set(key, c);
+    return c;
+  }
+
+  getGroundedSprite(packId, assetId, sp, {
+    tint,
+    tintStrength = 0,
+    groundRgb = null,
+    groundBlend = 0,
+    baseFeather = 0,
+    hue = 0,
+    saturation = 1,
+    brightness = 1,
+    contrast = 1,
+    harmonize = 0,
+    styleGrading = null,
+  }) {
+    const hShift = Math.round(hue || 0);
+    const harm = Math.max(0, Math.min(1, harmonize ?? 0));
+    const effSat = Math.max(0.1, Math.min(2.2, (saturation ?? 1) * (1 + ((styleGrading?.satMul ?? 1) - 1) * harm)));
+    const effBri = Math.max(0.3, Math.min(2.0, (brightness ?? 1) * (1 + ((styleGrading?.briMul ?? 1) - 1) * harm)));
+    const effCon = Math.max(0.4, Math.min(2.0, (contrast ?? 1) * (1 + ((styleGrading?.conMul ?? 1) - 1) * harm)));
+    const hasHsbc = Math.abs(hShift) >= 2 || Math.abs(effSat - 1) >= 0.03 || Math.abs(effBri - 1) >= 0.03 || Math.abs(effCon - 1) >= 0.03;
+    const washAlpha = styleGrading?.washRgb ? Math.min(0.42, (styleGrading.washStrength || 0) * harm) : 0;
+
     const hasTint = tint && tintStrength > 0.01;
     const hasGround = groundRgb && groundBlend > 0.01;
     const hasFeather = baseFeather > 0.01;
-    if (!hasTint && !hasGround && !hasFeather) return null;
+    if (!hasTint && !hasGround && !hasFeather && !hasHsbc && washAlpha <= 0.01) return null;
 
     const qr = groundRgb ? (Math.round(groundRgb[0] / 16) * 16) : 0;
     const qg = groundRgb ? (Math.round(groundRgb[1] / 16) * 16) : 0;
     const qb = groundRgb ? (Math.round(groundRgb[2] / 16) * 16) : 0;
+    const wKey = washAlpha > 0.01 ? `${styleGrading.washRgb.join(',')}:${Math.round(washAlpha * 20)}` : '';
     const key = [
       packId, assetId,
       hasTint ? `${tint}:${Math.round(tintStrength * 20)}` : '',
       hasGround ? `${qr},${qg},${qb}:${Math.round(groundBlend * 12)}` : '',
       hasFeather ? Math.round(baseFeather * 10) : 0,
+      hasHsbc ? `${hShift}:${Math.round(effSat * 20)}:${Math.round(effBri * 20)}:${Math.round(effCon * 20)}` : '',
+      wKey,
     ].join('|');
 
     if (this.groundedCache.has(key)) return this.groundedCache.get(key);
@@ -191,19 +235,44 @@ export class PackImageCache {
     c.width = Math.max(1, rw);
     c.height = Math.max(1, rh);
     const g = c.getContext('2d');
+    if (hasHsbc && 'filter' in g) {
+      g.filter = `hue-rotate(${hShift}deg) saturate(${effSat.toFixed(2)}) brightness(${effBri.toFixed(2)}) contrast(${effCon.toFixed(2)})`;
+    }
     g.drawImage(sp.image, rx, ry, rw, rh, 0, 0, rw, rh);
+    if ('filter' in g) g.filter = 'none';
+
+    if (washAlpha > 0.01) {
+      g.globalCompositeOperation = 'source-atop';
+      g.globalAlpha = washAlpha;
+      const [wr, wg, wb] = styleGrading.washRgb;
+      g.fillStyle = `rgb(${wr},${wg},${wb})`;
+      g.fillRect(0, 0, rw, rh);
+      g.globalAlpha = 1;
+    }
 
     if (hasTint) {
       g.globalCompositeOperation = 'source-atop';
       g.globalAlpha = Math.max(0, Math.min(0.85, tintStrength));
       g.fillStyle = tint;
       g.fillRect(0, 0, rw, rh);
+      g.globalAlpha = 1;
     }
 
     if (hasGround) {
+      // Estágio A: escurece/ancora suavemente a base em multiply
+      g.globalCompositeOperation = 'multiply';
+      const mulGrad = g.createLinearGradient(0, rh * 0.48, 0, rh);
+      const darkStr = Math.min(0.45, groundBlend * 0.55);
+      mulGrad.addColorStop(0, 'rgba(255,255,255,1)');
+      mulGrad.addColorStop(1, `rgba(${Math.round(180 + qr * 0.25)},${Math.round(170 + qg * 0.25)},${Math.round(150 + qb * 0.25)},1)`);
+      g.globalAlpha = darkStr;
+      g.fillStyle = mulGrad;
+      g.fillRect(0, rh * 0.45, rw, rh * 0.55);
+
+      // Estágio B: funde pigmento local do bioma na base respeitando alfa original
       g.globalCompositeOperation = 'source-atop';
-      const strength = Math.max(0, Math.min(0.7, groundBlend * 0.85));
-      const grad = g.createLinearGradient(0, rh * 0.38, 0, rh);
+      const strength = Math.max(0, Math.min(0.75, groundBlend * 0.88));
+      const grad = g.createLinearGradient(0, rh * 0.42, 0, rh);
       grad.addColorStop(0, `rgba(${qr},${qg},${qb},0)`);
       grad.addColorStop(1, `rgba(${qr},${qg},${qb},${strength})`);
       g.globalAlpha = 1;
@@ -212,18 +281,26 @@ export class PackImageCache {
     }
 
     if (hasFeather) {
-      const fStart = rh * (1 - Math.min(0.18, baseFeather * 0.14));
+      // Dissolução orgânica levemente ondulada na borda inferior
+      const fBase = rh * (1 - Math.min(0.18, baseFeather * 0.14));
       g.globalCompositeOperation = 'destination-out';
-      const fGrad = g.createLinearGradient(0, fStart, 0, rh);
+      g.beginPath();
+      g.moveTo(0, rh);
+      for (let x = 0; x <= rw; x += Math.max(3, Math.floor(rw / 12))) {
+        const wave = Math.sin(x * 0.25) * 2.5;
+        g.lineTo(x, fBase + wave);
+      }
+      g.lineTo(rw, rh);
+      g.closePath();
+      const fGrad = g.createLinearGradient(0, fBase - 3, 0, rh);
       fGrad.addColorStop(0, 'rgba(0,0,0,0)');
-      fGrad.addColorStop(1, 'rgba(0,0,0,0.75)');
-      g.globalAlpha = 1;
+      fGrad.addColorStop(1, 'rgba(0,0,0,0.78)');
       g.fillStyle = fGrad;
-      g.fillRect(0, fStart, rw, rh - fStart);
+      g.fill();
     }
 
     g.globalCompositeOperation = 'source-over';
-    if (this.groundedCache.size > 300) this.groundedCache.clear();
+    if (this.groundedCache.size > 360) this.groundedCache.clear();
     this.groundedCache.set(key, c);
     return c;
   }
@@ -429,6 +506,7 @@ export class MapRenderer {
     } = opts;
 
     const terrainLayer = (doc.layers || []).find((l) => l.kind === 'terrain');
+    this._isIsolatedLayer = Boolean(onlyLayerId);
 
     ctx.save();
     // 1. Recorte estrito nos limites do mapa para nenhum asset vazar para fora da borda
@@ -856,12 +934,19 @@ export class MapRenderer {
         const h = (w * rh) / Math.max(1, rw);
         const inside = cursor.x >= 0 && cursor.y >= 0 && cursor.x <= doc.width && cursor.y <= doc.height;
         const groundRgb = terrainLayer ? this.terrainCompositor.sampleTerrainColor(terrainLayer.id, cursor.x, cursor.y + h * 0.34, doc.width, doc.height) : null;
+        const styleGrading = getAtlasStyleGrading(doc?.atmosphere?.style?.preset);
         const grounded = this.images.getGroundedSprite(cursor.packId, cursor.assetId, sp, {
           tint: cursor.tint,
           tintStrength: cursor.tintStrength || 0,
           groundRgb,
           groundBlend: cursor.groundBlend ?? 0.38,
           baseFeather: cursor.baseFeather ?? 0.25,
+          hue: cursor.hue ?? 0,
+          saturation: cursor.saturation ?? 1,
+          brightness: cursor.brightness ?? 1,
+          contrast: cursor.contrast ?? 1,
+          harmonize: cursor.harmonize ?? 0.45,
+          styleGrading,
         });
         ctx.translate(cursor.x, cursor.y);
         ctx.rotate(((cursor.rotation || 0) * Math.PI) / 180);
@@ -896,38 +981,14 @@ export class MapRenderer {
 
       const pts = obj.points || [];
       if (obj.preset === 'river' && pts.length >= 2) {
-        const steps = pts.length - 1;
-        for (let i = 0; i < steps; i++) {
-          const t = (i + 0.5) / Math.max(1, steps);
-          const factor = (obj.taperStart ?? 0.25) * (1 - t) + (obj.taperEnd ?? 1.45) * t;
-          const baseW = Math.max(1.5, (obj.width || 7) * factor);
-          if (obj.outlineColor && (obj.outlineWidth || 0) > 0) {
-            ctx.strokeStyle = obj.outlineColor;
-            ctx.lineWidth = baseW + obj.outlineWidth * 2;
-            ctx.beginPath();
-            ctx.moveTo(pts[i].x, pts[i].y);
-            ctx.lineTo(pts[i + 1].x, pts[i + 1].y);
-            ctx.stroke();
-          }
+        if ((obj.riverStyle || 'carved') !== 'flat' && terrainLayer && !this._isIsolatedLayer && doc?.mode === 'atlas') {
+          ctx.restore();
+          return;
         }
-        for (let i = 0; i < steps; i++) {
-          const t = (i + 0.5) / Math.max(1, steps);
-          const factor = (obj.taperStart ?? 0.25) * (1 - t) + (obj.taperEnd ?? 1.45) * t;
-          const baseW = Math.max(1.5, (obj.width || 7) * factor);
-          ctx.strokeStyle = obj.strokeColor || '#568b99';
-          ctx.lineWidth = baseW;
-          ctx.beginPath();
-          ctx.moveTo(pts[i].x, pts[i].y);
-          ctx.lineTo(pts[i + 1].x, pts[i + 1].y);
-          ctx.stroke();
-
-          ctx.strokeStyle = 'rgba(222, 246, 250, 0.35)';
-          ctx.lineWidth = Math.max(1, baseW * 0.28);
-          ctx.beginPath();
-          ctx.moveTo(pts[i].x, pts[i].y);
-          ctx.lineTo(pts[i + 1].x, pts[i + 1].y);
-          ctx.stroke();
-        }
+        drawFlatRiver(ctx, obj);
+      } else if ((obj.preset === 'road' || obj.preset === 'trail') && pts.length >= 2) {
+        if (!this._roadScratch && typeof document !== 'undefined') this._roadScratch = document.createElement('canvas');
+        drawTexturedRoad(ctx, obj, doc, this._roadScratch);
       } else if (obj.preset === 'cliff' && pts.length >= 2) {
         ctx.strokeStyle = obj.strokeColor || '#3b2e21';
         ctx.lineWidth = obj.width || 3.5;
@@ -1018,15 +1079,34 @@ export class MapRenderer {
       const h = obj.height || (sp?.rect ? (w * sp.rect[3]) / Math.max(1, sp.rect[2]) : w);
       const cShadow = obj.contactShadow ?? 0.55;
 
-      // Sombra de contato orgânica ancorada no solo (antes da rotação invertida)
-      if (doc?.mode === 'atlas' && cShadow > 0.02 && (obj.opacity ?? 1) > 0.25) {
+      // Sombra projetada direcional no chão alinhada à luz do relevo + oclusão de base
+      if (doc?.mode === 'atlas' && cShadow > 0.02 && (obj.opacity ?? 1) > 0.2) {
+        const sunDeg = terrainLayer?.terrainConfig?.hillshadeAngle ?? 315;
+        const sunRad = (sunDeg * Math.PI) / 180;
+        const lx = Math.cos(sunRad);
+        const ly = Math.sin(sunRad);
+
+        if (sp?.image) {
+          const castCanvas = this.images.getCastShadowSprite(obj.packId, obj.assetId, sp);
+          const skewX = lx * 0.58;
+          const scaleY = (ly <= 0 ? -0.26 : 0.22) * (0.65 + 0.35 * Math.abs(ly));
+          ctx.save();
+          ctx.translate(obj.x, obj.y + h * 0.34);
+          ctx.transform(1, 0, skewX, scaleY, 0, 0);
+          ctx.rotate(((obj.rotation || 0) * Math.PI) / 180);
+          ctx.scale(obj.flipX ? -1 : 1, obj.flipY ? -1 : 1);
+          ctx.globalAlpha = 0.24 * cShadow * (obj.opacity ?? 1);
+          ctx.drawImage(castCanvas, -w / 2, -h * 0.88, w, h);
+          ctx.restore();
+        }
+
         ctx.save();
-        const sg = ctx.createRadialGradient(obj.x + w * 0.04, obj.y + h * 0.34, w * 0.05, obj.x + w * 0.04, obj.y + h * 0.34, w * 0.42);
-        sg.addColorStop(0, `rgba(24, 17, 10, ${0.34 * cShadow * (obj.opacity ?? 1)})`);
-        sg.addColorStop(1, 'rgba(24, 17, 10, 0)');
+        const sg = ctx.createRadialGradient(obj.x, obj.y + h * 0.35, w * 0.04, obj.x, obj.y + h * 0.35, w * 0.38);
+        sg.addColorStop(0, `rgba(22, 16, 10, ${0.28 * cShadow * (obj.opacity ?? 1)})`);
+        sg.addColorStop(1, 'rgba(22, 16, 10, 0)');
         ctx.fillStyle = sg;
         ctx.beginPath();
-        ctx.ellipse(obj.x + w * 0.04, obj.y + h * 0.34, w * 0.42, Math.max(4, h * 0.14), 0, 0, Math.PI * 2);
+        ctx.ellipse(obj.x, obj.y + h * 0.35, w * 0.38, Math.max(3, h * 0.11), 0, 0, Math.PI * 2);
         ctx.fill();
         ctx.restore();
       }
@@ -1036,7 +1116,7 @@ export class MapRenderer {
       ctx.scale(obj.flipX ? -1 : 1, obj.flipY ? -1 : 1);
       ctx.globalAlpha = obj.opacity ?? 1;
       ctx.globalCompositeOperation = obj.blendMode || 'source-over';
-      if (obj.shadow?.on) {
+      if (doc?.mode !== 'atlas' && obj.shadow?.on) {
         ctx.shadowColor = obj.shadow.color || 'rgba(0,0,0,0.34)';
         ctx.shadowBlur = obj.shadow.blur ?? 7;
         ctx.shadowOffsetX = obj.shadow.offsetX ?? 2;
@@ -1047,12 +1127,19 @@ export class MapRenderer {
         const groundRgb = (doc?.mode === 'atlas' && terrainLayer)
           ? this.terrainCompositor.sampleTerrainColor(terrainLayer.id, obj.x, obj.y + h * 0.34, doc.width, doc.height)
           : null;
+        const styleGrading = getAtlasStyleGrading(doc?.atmosphere?.style?.preset);
         const grounded = this.images.getGroundedSprite(obj.packId, obj.assetId, sp, {
           tint: obj.tint,
           tintStrength: obj.tintStrength || 0,
           groundRgb,
           groundBlend: doc?.mode === 'atlas' ? (obj.groundBlend ?? 0.38) : 0,
           baseFeather: doc?.mode === 'atlas' ? (obj.baseFeather ?? 0.25) : 0,
+          hue: obj.hue ?? 0,
+          saturation: obj.saturation ?? 1,
+          brightness: obj.brightness ?? 1,
+          contrast: obj.contrast ?? 1,
+          harmonize: doc?.mode === 'atlas' ? (obj.harmonize ?? 0.45) : 0,
+          styleGrading,
         });
         if (grounded) {
           ctx.drawImage(grounded, 0, 0, grounded.width, grounded.height, -w / 2, -h / 2, w, h);
